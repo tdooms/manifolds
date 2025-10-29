@@ -7,7 +7,7 @@ from itertools import combinations_with_replacement
 from autoencoders.base import Autoencoder, Config
 from autoencoders.utils import tiled_masked_product, tiled_product
 
-class Combined(Autoencoder, kind="combined"):
+class Combined(Autoencoder, kind="combined", version=0):
     """A tensor-based autoencoder class which mixes its features."""
     def __init__(self, config) -> None:
         super().__init__(config)
@@ -28,7 +28,7 @@ class Combined(Autoencoder, kind="combined"):
 
     @staticmethod
     def from_config(**kwargs):
-        return Combined(Config(kind="combined", **kwargs))
+        return Combined(Config(kind="combined", version=0, **kwargs))
     
     def network(self, mod='inp'):
         u = torch.stack([self.left + self.right, self.left - self.right], dim=0)
@@ -42,27 +42,27 @@ class Combined(Autoencoder, kind="combined"):
         x = x * x.square().sum(dim=-1, keepdim=True).rsqrt()
         return nn.functional.linear(x, self.left) * nn.functional.linear(x, self.right)
     
-    @torch.compile(fullgraph=True)
+    # @torch.compile(fullgraph=True)
     def loss_fn(self, x, mask, scale):
         # Compute the features
-        f = (self(x) * mask[..., None]).flatten(0, -2)
+        f = self(x).flatten(0, -2)
         h = nn.functional.linear(f, self.down)
         g = nn.functional.linear(h, self.down.T)
         
         # Compute the regularisation term (mean of average prefix sum, phew)
-        density = (f.norm(p=1, dim=0) / f.norm(p=2, dim=0) - 1.0).mean() / (f.size(0)**0.5 - 1.0)
+        density = (f.norm(p=1, dim=0) / f.norm(p=2, dim=0) - 1.0) / (f.size(0)**0.5 - 1.0)
         reg = self.config.alpha * scale * (density * self.htail).mean()
 
         # Compute the self and cross terms of the loss and combine them
         recons = tiled_masked_product(g, self.left, self.right, self.tiles, self.inds)
         cross = (f * g * self.counts).sum(-1)
-        loss = ((recons - 2 * cross).sum() / mask.sum()) + 1.0
+        loss = ((recons - 2 * cross + 1.0) * mask.flatten()).sum() / mask.sum()
         
         # Compute the reconstruction error without the regularisation
         # This is solely for logging purposes and can be removed if needed
         with torch.no_grad():
             recons = tiled_product(g, self.left, self.right, self.tiles, self.inds)
             cross = h.square().sum(-1)
-            error = ((recons - 2 * cross).sum() / mask.sum()) + 1.0
+            error = ((recons - 2 * cross + 1.0) * mask.flatten()).sum() / mask.sum()
 
         return loss + reg, dict(mse=error, reg=density.mean())

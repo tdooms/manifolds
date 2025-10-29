@@ -8,7 +8,7 @@ from autoencoders.base import Autoencoder, Config
 from autoencoders.utils import tiled_masked_product, tiled_product
 
 
-class Ordered(Autoencoder, kind="ordered"):
+class Ordered(Autoencoder, kind="ordered", version=0):
     """A tensor-based autoencoder class which mixes its features."""
     def __init__(self, config) -> None:
         super().__init__(config)
@@ -27,7 +27,7 @@ class Ordered(Autoencoder, kind="ordered"):
     
     @staticmethod
     def from_config(**kwargs):
-        return Ordered(Config(kind="ordered", **kwargs))
+        return Ordered(Config(kind="ordered", version=0, **kwargs))
     
     def network(self, mod='inp'):
         u = torch.stack([self.left + self.right, self.left - self.right], dim=0)
@@ -45,7 +45,7 @@ class Ordered(Autoencoder, kind="ordered"):
         f = (self(x) * mask[..., None]).flatten(0, -2)
         
         # Compute the regularisation term (mean of average prefix sum, phew)
-        density = (f.norm(p=1, dim=0) / f.norm(p=2, dim=0) - 1.0).mean() / (f.size(0)**0.5 - 1.0)
+        density = (f.norm(p=1, dim=0) / f.norm(p=2, dim=0) - 1.0) / (f.size(0)**0.5 - 1.0)
         reg = self.config.alpha * scale * (density * self.htail).mean()
         
         # Compute the self and cross terms of the loss and combine them

@@ -8,25 +8,29 @@ import torch
 from tqdm import tqdm
 from itertools import product
 from tqdm import tqdm
-from autoencoders import Autoencoder, Placeholder
+from autoencoders import Autoencoder
 from figures.constants import FONT
+from quimb.tensor import TensorNetwork
 
 # %%
 torch.set_grad_enabled(False)
-model = Placeholder("Qwen/Qwen3-0.6B-Base", d_model=1024)
+model_name = "Qwen/Qwen3-0.6B-Base"
 
-def norm(a, b, kind):
+def overlap(bra: TensorNetwork, ket: TensorNetwork, kind: str) -> float:
     """Compute the norm of the kernel matrix"""
-    tn = a.network('a') | b.network('b')
-    matrix = tn.contract(all, output_inds=['h:a', 'h:b'], optimize="auto-hq").data if kind in ["mixed", "combined"] else tn.contract(all, output_inds=['f:a', 'f:b']).data
+    tn = bra.network('bra') | ket.network('ket')
+
+    output_inds = ['h:bra', 'h:ket'] if kind in ["mixed", "combined"] else ['f:bra', 'f:ket']
+    matrix = tn.contract(output_inds=output_inds, optimize="auto-hq").data
+    
     return matrix.pow(2).mean().item()
-# %%
+
 sims = []
 # Create figure x, takes about ~4 minutes on my machine
 for kind in ["vanilla", "mixed", "ordered", "combined"]:
-    coders = [Autoencoder.load(model, kind, layer=18, expansion=16, alpha=i/10, hf=True).eval().half() for i in tqdm(range(11))]
+    coders = [Autoencoder.load(model_name, kind, version=0, layer=18, expansion=16, alpha=i/10, hf=True).cuda().half() for i in tqdm(range(3))]
 
-    norms = [norm(a, b, kind) for a, b in tqdm(list(product(coders, coders)))]
+    norms = [overlap(a, b, kind) for a, b in tqdm(list(product(coders, coders)))]
     norms = torch.tensor(norms).reshape(len(coders), len(coders))
 
     sims += [(2 * norms.sqrt()) / (norms.diag().sqrt()[:, None] + norms.diag().sqrt()[None, :])]

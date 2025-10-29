@@ -7,15 +7,15 @@ from itertools import combinations_with_replacement
 from autoencoders.base import Autoencoder, Config
 from autoencoders.utils import tiled_product
 
-class Vanilla(Autoencoder, kind="vanilla"):
+class Vanilla(Autoencoder, kind="vanilla", version=1):
     """A tensor-based autoencoder class which mixes its features."""
     def __init__(self, config) -> None:
         super().__init__(config)
         self.tiles = 4
         self.inds = list(combinations_with_replacement(range(0, self.tiles), 2))
 
-        self.left = nn.Linear(config.d_model, config.d_features)
-        self.right = nn.Linear(config.d_model, config.d_features)
+        self.left = nn.Linear(config.d_model, config.d_features, bias=True)
+        self.right = nn.Linear(config.d_model, config.d_features, bias=True)
         
         torch.nn.init.orthogonal_(self.left.weight.data)
         torch.nn.init.orthogonal_(self.right.weight.data)
@@ -25,7 +25,7 @@ class Vanilla(Autoencoder, kind="vanilla"):
 
     @staticmethod
     def from_config(**kwargs):
-        return Vanilla(Config(kind="vanilla", **kwargs))
+        return Vanilla(Config(kind="vanilla", version=1, **kwargs))
     
     def network(self, mod='inp'):
         u = torch.stack([self.left.weight + self.right.weight, self.left.weight - self.right.weight], dim=0)
@@ -38,17 +38,19 @@ class Vanilla(Autoencoder, kind="vanilla"):
         x = x * x.square().sum(dim=-1, keepdim=True).rsqrt()
         return self.left(x) * self.right(x)
 
-    @torch.compile(fullgraph=True)
+    # @torch.compile(fullgraph=True)
     def loss_fn(self, x, mask, scale):
         # Mask input and compute features and their hoyer density
-        features = (self(x) * mask[..., None]).flatten(0, -2)
-        density = (features.norm(p=1, dim=0) / features.norm(p=2, dim=0) - 1.0).mean() / (features.size(0)**0.5 - 1.0)
+        f = self(x).flatten(0, -2)
+        density = (f.norm(p=1, dim=0) / f.norm(p=2, dim=0) - 1.0).mean() / (f.size(0)**0.5 - 1.0)
+        reg = scale * self.config.alpha * density
 
         # Compute the reconstruction error terms
-        recons = tiled_product(features, self.left.weight, self.right.weight, self.tiles, self.inds)
-        offset = self.left.bias.square().sum() * self.right.bias.square().sum()
-        cross = features.square().sum(-1)
+        l = torch.cat([self.left.bias[:, None], self.left.weight], dim=1)
+        r = torch.cat([self.right.bias[:, None], self.right.weight], dim=1)
+        recons = tiled_product(f, l, r, self.tiles, self.inds)
+        cross = f.square().sum(-1)
 
-        # Compute the (masked) mean of the reconstruction errors (x^2 - 2xy + 1) * mask / mask.sum()
-        error = ((recons + offset - 2 * cross + 4.0).sum() / (4.0 * mask.sum()))
-        return error + scale * self.config.alpha * density, dict(mse=error, reg=density)
+        # Compute the mean of the reconstruction errors
+        error = ((recons - 2 * cross + 4.0) * mask.flatten()).sum() / (4.0 * mask.sum())
+        return error + reg, dict(mse=error, reg=density)

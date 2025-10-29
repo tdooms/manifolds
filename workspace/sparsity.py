@@ -8,34 +8,36 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from autoencoders import Autoencoder
-from utils.functions import inv_hoyer
+from utils.functions import hoyer_density
 from figures.constants import FONT
+from autoencoders.utils import Hooked, Input
 
 import pandas as pd
 import plotly.express as px
 import torch
 # %%
 torch.set_grad_enabled(False)
-name = "Qwen/Qwen3-0.6B-Base"
+model_name = "Qwen/Qwen3-0.6B-Base"
 
-tokenizer = AutoTokenizer.from_pretrained(name)
-model = AutoModelForCausalLM.from_pretrained(name, torch_dtype=torch.float16, device_map="cuda")
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+model = AutoModelForCausalLM.from_pretrained(model_name, torch_dtype=torch.float16, device_map="cuda")
 tokenize = lambda dataset: tokenizer(dataset["text"], truncation=True, padding=True, max_length=256)
 
 dataset = load_dataset("HuggingFaceFW/fineweb-edu", name="sample-10BT", split="train", streaming=True).with_format("torch")
 dataset = Dataset.from_list(list(dataset.take(2**10))).with_format("torch")
 dataset = dataset.map(tokenize, batched=True)
 # %%
-coder = Autoencoder.load(model, "ordered", layer=18, expansion=16, alpha=0.05, tags=['v2']).eval().half()
+autoencoder = Autoencoder.load(model_name, "vanilla", layer=18, expansion=16, alpha=0.0, tags=['v1']).eval().half()
+hooked = Hooked(model, Input(model.model.layers[autoencoder.config.layer]))
 loader = DataLoader(dataset, batch_size=32, shuffle=False)
 acts = []
 
 for batch, _ in zip(loader, range(2)):
     batch = {k: v.cuda() for k, v in batch.items() if isinstance(v, torch.Tensor)}
-    acts += [coder(**batch)['features'].half()]
+    acts += [hooked(**batch).half()]
 
 acts = torch.cat(acts, dim=0)
-hoyer = inv_hoyer(acts.flatten(0, -2), dim=0)
+hoyer = hoyer_density(acts.flatten(0, -2), dim=0)
 l0 = (acts.flatten(0, -2).abs() > 0.01).float().mean(dim=0)
 df = pd.DataFrame.from_dict(dict(hoyer=hoyer.cpu(), l0=l0.cpu()))
 

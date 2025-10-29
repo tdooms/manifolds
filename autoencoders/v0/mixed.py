@@ -7,7 +7,7 @@ from itertools import combinations_with_replacement
 from autoencoders.base import Autoencoder, Config
 from autoencoders.utils import tiled_product
 
-class Mixed(Autoencoder, kind="mixed"):
+class Mixed(Autoencoder, kind="mixed", version=0):
     """A tensor-based autoencoder class which mixes its features."""
     def __init__(self, config) -> None:
         super().__init__(config)
@@ -24,7 +24,7 @@ class Mixed(Autoencoder, kind="mixed"):
 
     @staticmethod
     def from_config(**kwargs):
-        return Mixed(Config(kind="mixed", **kwargs))
+        return Mixed(Config(kind="mixed", version=0, **kwargs))
 
     def network(self, mod='inp'):
         u = torch.stack([self.left + self.right, self.left - self.right], dim=0)
@@ -38,10 +38,10 @@ class Mixed(Autoencoder, kind="mixed"):
         x = x * x.square().sum(dim=-1, keepdim=True).rsqrt()
         return nn.functional.linear(x, self.left) * nn.functional.linear(x, self.right)
     
-    # @torch.compile(fullgraph=True)
+    @torch.compile(fullgraph=True)
     def loss_fn(self, x, mask, scale):
         # Compute the features and hidden representation
-        f = self.features(x)
+        f = (self(x) * mask[..., None]).flatten(0, -2)
         h = nn.functional.linear(f, self.down)
         g = nn.functional.linear(h, self.down.T)
         

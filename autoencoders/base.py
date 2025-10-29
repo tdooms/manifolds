@@ -21,6 +21,7 @@ class Config:
         alpha: float = 0.0,             # Regularisation for activation-based/batch-wise Hoyer sparsity
         beta: float = 0.0,              # Regularisation for weight-based/feature-wise Hoyer sparsity
         kind: str = "undefined",        # The autoencoder kind (e.g., "vanilla", "ordered", etc.)
+        version: int = 0,               # The autoencoder version
         bottleneck: int | None = None,  # Bottleneck expansion factor for the Mixed autoencoders
         tags: List[str] | None = None,  # Tags to identify the model
         **kwargs                        # Absorbs any extra arguments
@@ -32,6 +33,7 @@ class Config:
         self.alpha = alpha
         self.beta = beta
         self.kind = kind
+        self.version = version
         self.tags = tags or []
         self.kwargs = kwargs
    
@@ -45,28 +47,32 @@ class Config:
     
     @property
     def name(self):
-        return '-'.join([self.kind, f"l{self.layer:02d}", f"x{self.expansion}", f"a{int(self.alpha*100)}", f"b{int(self.beta*100)}", *self.tags])
+        version = [f"v{self.version}"] if self.version > 0 else []
+        return '-'.join([self.kind, *version, f"l{self.layer:02d}", f"x{self.expansion}", f"a{int(self.alpha*100)}", f"b{int(self.beta*100)}", *self.tags])
         
 
 class Autoencoder(nn.Module):
     """A sparse tensor network autoencoder class."""
     _subclasses = {}
     
-    def __init_subclass__(cls, kind=None, **kwargs):
+    def __init_subclass__(cls, kind=None, version=None, **kwargs):
         super().__init_subclass__(**kwargs)
-        if kind is None: raise ValueError("Subclasses must declare a model 'kind' attribute.")
-        Autoencoder._subclasses[kind] = cls
+        
+        if kind is None or version is None: 
+            raise ValueError("Subclasses must declare a model 'kind' and 'version' attribute.")
+        
+        Autoencoder._subclasses[(kind, version)] = cls
     
     def __init__(self, config: Config) -> None:
         super().__init__()
         self.config = config
         
     def _like(self):
-        return dict(device=self.device, dtype=self.dtype)
+        return dict(device=next(self.parameters()).device, dtype=next(self.parameters()).dtype)
     
     @staticmethod
-    def from_config(kind, **kwargs):
-        return Autoencoder._subclasses[kind].from_config(**kwargs)
+    def from_config(kind, version=0, **kwargs):
+        return Autoencoder._subclasses[(kind, version)].from_config(**kwargs)
     
     def save(self, base: str, root: str = "weights", push_to_hub: bool = False, delete_local: bool = False):
         base = base.lower().split('/')[-1]
@@ -84,10 +90,10 @@ class Autoencoder(nn.Module):
             shutil.rmtree(folder)
 
     @staticmethod
-    def load(base: str, kind: str, layer: int, expansion: int, alpha: float = 0.0, beta: float = 0.0, tags=[], hf=False):
+    def load(base: str, kind: str, layer: int, expansion: int, version: int = 0, alpha: float = 0.0, beta: float = 0.0, tags=[], hf=False):
         """Load an autoencoder from HuggingFace ``hf = True`` or local storage ``hf = False``."""
         base = base.lower().split('/')[-1]
-        name = Config(kind=kind, layer=layer, expansion=expansion, alpha=alpha, beta=beta, tags=tags, d_model=0).name
+        name = Config(kind=kind, version=version, layer=layer, expansion=expansion, alpha=alpha, beta=beta, tags=tags, d_model=0).name
         
         if hf:
             config_path = hf_hub_download(repo_id=f"tdooms/{base}-scope", filename=f"{name}/config.json")
@@ -97,10 +103,11 @@ class Autoencoder(nn.Module):
             model_path = f"weights/{base.lower()}/{name}/model.safetensors"
 
         config = Config(**json.load(open(config_path)))
-        coder = Autoencoder._subclasses[config.kind](config)
-
-        load_model(coder, model_path)
-        return coder
+        autoencoder = Autoencoder._subclasses[(kind, version)](config)
+        
+        # Load weights with strict=False to handle dtype mismatches
+        load_model(autoencoder, model_path, strict=False)
+        return autoencoder
 
     @abstractmethod
     def loss_fn(self, x: Float[Tensor, "... acts"], mask: Float[Tensor, "..."], step: Tensor): pass

@@ -1,8 +1,11 @@
 # %%
-
 import torch
+print(f"PyTorch version: {torch.__version__}")
+
+# %%
 import plotly.express as px
 from einops import rearrange, einsum
+import torch
 # %%
 a = torch.tril(torch.ones(5, 5))
 v = torch.randn(5).abs()

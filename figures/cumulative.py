@@ -18,10 +18,10 @@ import torch
 import numpy as np
 # %%
 torch.set_grad_enabled(False)
-name = "Qwen/Qwen3-0.6B-Base"
+model_name = "Qwen/Qwen3-0.6B-Base"
 
-tokenizer = AutoTokenizer.from_pretrained(name)
-model = AutoModelForCausalLM.from_pretrained(name, torch_dtype=torch.float16, device_map="cuda")
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+model = AutoModelForCausalLM.from_pretrained(model_name, torch_dtype=torch.float16, device_map="cuda")
 tokenize = lambda dataset: tokenizer(dataset["text"], truncation=True, padding=True, max_length=256)
 
 dataset = load_dataset("HuggingFaceFW/fineweb-edu", name="sample-10BT", split="train", streaming=True).with_format("torch")
@@ -49,11 +49,11 @@ def incremental(_coder):
     return pd.DataFrame({'x': x, 'recons': recons, 'kind': [coder.config.kind] * len(recons)})
 
 # Get reconstructions for ordered coder
-coder = Autoencoder.load(name, "ordered", layer=18, expansion=16, alpha=0.1, tags=[], hf=True).cuda().half()
+coder = Autoencoder.load(model_name, "ordered", layer=18, expansion=16, alpha=0.1, tags=[], hf=True).cuda().half()
 ordered = incremental(coder)
 
 # Get reconstructions for vanilla coder
-coder = Autoencoder.load(name, "vanilla", layer=18, expansion=16, alpha=0.1, tags=[], hf=True).cuda().half()
+coder = Autoencoder.load(model_name, "vanilla", layer=18, expansion=16, alpha=0.1, tags=[], hf=True).cuda().half()
 vanilla = incremental(coder)
 
 # Reorder vanilla reconstructions by largest increases

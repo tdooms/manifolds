@@ -7,7 +7,7 @@ from itertools import combinations_with_replacement
 from autoencoders.base import Autoencoder, Config
 from autoencoders.utils import tiled_product
 
-class Vanilla(Autoencoder, kind="vanilla"):
+class Vanilla(Autoencoder, kind="vanilla", version=0):
     """A tensor-based autoencoder class which mixes its features."""
     def __init__(self, config) -> None:
         super().__init__(config)
@@ -22,7 +22,7 @@ class Vanilla(Autoencoder, kind="vanilla"):
 
     @staticmethod
     def from_config(**kwargs):
-        return Vanilla(Config(kind="vanilla", **kwargs))
+        return Vanilla(Config(kind="vanilla", version=0, **kwargs))
 
     def network(self, mod='inp'):
         u = torch.stack([self.left + self.right, self.left - self.right], dim=0)

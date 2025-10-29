@@ -4,9 +4,9 @@ import torch
 
 def to_black_diverging_color(values):
     """Simple red-black-blue color map."""
-    r = torch.where(values < 0.5, 0.0, (values - 0.5) * 2.0)
+    r = torch.where(values > 0.0, 0.0, -values)
     g = torch.zeros_like(values)
-    b = torch.where(values > 0.5, 0.0, (0.5 - values) * 2.0)
+    b = torch.where(values < 0.0, 0.0, values)
     
     return (torch.stack([r, g, b], dim=-1) * 255).int()
 
@@ -35,19 +35,15 @@ class MaxAct:
     def color_line(line, colors, start, end):
         return "".join([MaxAct.color_str(line[i], colors[i]) for i in range(start, end)]).replace('Ġ', '')
 
-    def color_inputs(self, inds, feature, view=range(-10, 10), dark=True, largest=True):
-        features, batch = self.sampler[inds]
-        values = features[..., feature]
-        tokens = [self.tokenizer.convert_ids_to_tokens(ids) for ids in batch['input_ids']]
+    def color_inputs(self, activations, input_ids, view=range(-10, 10), dark=True, largest=True):
+        tokens = [self.tokenizer.convert_ids_to_tokens(ids) for ids in input_ids]
+        colors = to_black_diverging_color(activations.cpu())
         
-        normalized = -(values / values.abs().max()) / 2.0 + 0.5
-        colors = to_black_diverging_color(normalized.cpu())
-        
-        for line, color, value in zip(tokens, colors, values):
+        for line, color, value in zip(tokens, colors, activations):
             vals, inds = value.topk(k=1, dim=-1, largest=largest)
             start, end = max(0, inds.item() + view.start), min(len(color), len(line), inds.item() + view.stop)
 
-            print(f"{vals.item():<4.2f}:  {MaxAct.color_line(line, color, start, end)}")
+            print(f"{vals.item():<4.2f}: {MaxAct.color_line(line, color, start, end)}")
         print()
     
     def __call__(self, *args, k=3, **kwargs):
@@ -58,9 +54,16 @@ class MaxAct:
         
         for feature in args:
             print(f"Feature {feature}:")
-            indices = self.acts["max"][:, feature][:k].cpu()
-            self.color_inputs(indices, feature, largest=True, **kwargs)
+            max_inds = self.acts["max"][:, feature][:k].cpu()
+            min_inds = self.acts["min"][:, feature][:k].cpu()
             
-            indices = self.acts["min"][:, feature][:k].cpu()
-            self.color_inputs(indices, feature, largest=False, **kwargs)
+            max_features, max_batch = self.sampler[max_inds]
+            min_features, min_batch = self.sampler[min_inds]
+            
+            top = torch.stack([max_features[..., feature], min_features[..., feature]]).abs().max()
+            max_acts = max_features[..., feature] / top
+            min_acts = min_features[..., feature] / top
+
+            self.color_inputs(max_acts, max_batch['input_ids'], largest=True, **kwargs)
+            self.color_inputs(min_acts, min_batch['input_ids'], largest=False, **kwargs)
             print()

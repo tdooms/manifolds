@@ -1,5 +1,4 @@
 from collections import defaultdict
-import torch
 
 class Input:
     def __init__(self, inner):

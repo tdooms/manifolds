@@ -17,6 +17,8 @@ Once set up, an autoencoder can be loaded as follows:
 autoencoder = Autoencoder.load("Qwen/Qwen3-0.6B-Base", "mixed", layer=18, expansion=16, alpha=1.0, hf=True)
 ```
 
+> There's currently a bug in the ``combined`` autoencoder implementation. I've not yet had the time to track it down.
+
 ## Documentation
 
 Work in progress, the idea is to have a precise walkthrough of some more critical implementation details.
