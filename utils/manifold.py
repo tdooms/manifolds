@@ -52,8 +52,8 @@ class Manifold:
         self.inputs = torch.stack(inputs, dim=0).flatten(0, 2)
         self.outputs = torch.stack(outputs, dim=0).flatten(0, 2)
         
-        origin = torch.tensor([1.0] + [0.0]*acts.size(-1)).to(self.hooked.dtype).to(self.eigvecs.device)
-        self.origin = einsum(origin, self.eigvecs.to(self.hooked.dtype), "... x, x v -> ... v")[..., inds]
+        origin = torch.tensor([1.0] + [0.0]*(acts.size(-1)-1)).type(self.hooked.dtype).to(self.eigvecs.device)
+        self.origin = einsum(origin, self.eigvecs.type(self.hooked.dtype), "... x, x v -> ... v")[..., inds]
     
     def to_dataframe(self, k=2**13, total=-1):
         k = min(k, self.vals.size(0)-1)
@@ -92,15 +92,15 @@ class Manifold:
         )
         
         # Add origin marker
-        fig.add_trace(go.Scatter3d(
-            x=[self.origin[0].item()],
-            y=[self.origin[1].item()],
-            z=[self.origin[2].item()],
-            mode='markers',
-            marker=dict(size=18, color='#282828'),
-            hovertemplate='Origin<extra></extra>',
-            showlegend=False
-        ))
+        # fig.add_trace(go.Scatter3d(
+        #     x=[self.origin[0].item()],
+        #     y=[self.origin[1].item()],
+        #     z=[self.origin[2].item()],
+        #     mode='markers',
+        #     marker=dict(size=18, color='#282828'),
+        #     hovertemplate='Origin<extra></extra>',
+        #     showlegend=False
+        # ))
 
         fig.update_layout(margin=dict(l=0, r=0, b=0, t=0))
         fig.update_layout(scene=dict(xaxis_visible=False, yaxis_visible=False, zaxis_visible=False))

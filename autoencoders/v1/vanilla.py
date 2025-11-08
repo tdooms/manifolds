@@ -38,7 +38,7 @@ class Vanilla(Autoencoder, kind="vanilla", version=1):
         x = x * x.square().sum(dim=-1, keepdim=True).rsqrt()
         return self.left(x) * self.right(x)
 
-    # @torch.compile(fullgraph=True)
+    @torch.compile(fullgraph=True)
     def loss_fn(self, x, mask, scale):
         # Mask input and compute features and their hoyer density
         f = self(x).flatten(0, -2)

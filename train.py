@@ -37,11 +37,11 @@ project = "bae"
 
 # Initialize the autoencoder
 params = dict(d_model=model.config.hidden_size, layer=18, expansion=16, alpha=1.0)
-autoencoder = Autoencoder.from_config("mixed", version=1, **params).cuda().type(model.dtype)
+autoencoder = Autoencoder.from_config("combined", version=0, **params).cuda().type(model.dtype)
 
 # Initialize optimizers and learning rate scheduler
 muon = Muon([p for p in autoencoder.parameters() if p.ndim >= 2], lr=0.03, weight_decay=0)
-adam = Adam([p for p in autoencoder.parameters() if p.ndim < 2], lr=0.001, weight_decay=0)
+# adam = Adam([p for p in autoencoder.parameters() if p.ndim < 2], lr=0.001, weight_decay=0)
 scheduler = LinearLR(muon, start_factor=1.0, end_factor=0.0, total_iters=max_steps)
 
 # Set up the data sampler
@@ -67,10 +67,10 @@ for step, (acts, batch) in progress:
     run.log(metrics, step=step, commit=True) if project else None
     
     muon.zero_grad()
-    adam.zero_grad()
+    # adam.zero_grad()
     loss.backward()
     muon.step()
-    adam.step()
+    # adam.step()
     scheduler.step()
     
 run.finish() if project else None
