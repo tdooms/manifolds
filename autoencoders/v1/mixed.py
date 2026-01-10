@@ -5,18 +5,18 @@ from quimb.tensor import Tensor
 
 from itertools import combinations_with_replacement
 from autoencoders.base import Autoencoder, Config
-from autoencoders.utils import tiled_product
+from autoencoders.utils import tiled_product, density
 
 class Mixed(Autoencoder, kind="mixed", version=1):
     """A tensor-based autoencoder class which mixes its features."""
     def __init__(self, config) -> None:
         super().__init__(config)
-        self.tiles = 4
-        self.inds = list(combinations_with_replacement(range(0, self.tiles), 2))
+        self.tiles = config.tiles
+        self.inds = list(combinations_with_replacement(range(0, config.tiles), 2))
         
         self.left = nn.Linear(config.d_model, config.d_features, bias=True)
         self.right = nn.Linear(config.d_model, config.d_features, bias=True)
-        self.down = nn.Linear(config.d_features, config.d_bottleneck, bias=False)
+        self.down = nn.Linear(config.d_features, config.d_composites, bias=False)
         
         torch.nn.init.orthogonal_(self.left.weight.data)
         torch.nn.init.orthogonal_(self.right.weight.data)
@@ -46,9 +46,10 @@ class Mixed(Autoencoder, kind="mixed", version=1):
         f = self(x).flatten(0, -2)
         h = nn.functional.linear(f, self.down.weight)
         g = nn.functional.linear(h, self.down.weight.T)
-
-        density = (f.norm(p=1, dim=0) / f.norm(p=2, dim=0) - 1.0).mean() / (f.size(0)**0.5 - 1.0)
-        reg = scale * self.config.alpha * density
+        
+        freg = density(f, dim=0).mean()
+        wreg = density(self.down.weight.T @ self.down.weight, dim=0).mean()
+        reg = scale * (self.config.alpha * freg + self.config.beta * wreg)
 
         # Compute the reconstruction error terms
         l = torch.cat([self.left.bias[:, None], self.left.weight], dim=1)
@@ -58,4 +59,4 @@ class Mixed(Autoencoder, kind="mixed", version=1):
 
         # Compute the mean of the reconstruction errors
         error = ((recons - 2 * cross + 4.0) * mask.flatten()).sum() / (4.0 * mask.sum())
-        return error + reg, dict(mse=error, reg=density)
+        return error + reg, dict(mse=error, reg=reg)

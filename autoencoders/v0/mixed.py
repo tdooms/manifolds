@@ -11,8 +11,8 @@ class Mixed(Autoencoder, kind="mixed", version=0):
     """A tensor-based autoencoder class which mixes its features."""
     def __init__(self, config) -> None:
         super().__init__(config)
-        self.tiles = 4
-        self.inds = list(combinations_with_replacement(range(0, self.tiles), 2))
+        self.tiles = config.tiles
+        self.inds = list(combinations_with_replacement(range(0, config.tiles), 2))
         
         self.left = nn.Parameter(torch.empty(config.d_features, config.d_model))
         self.right = nn.Parameter(torch.empty(config.d_features, config.d_model))

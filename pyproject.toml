@@ -31,4 +31,5 @@ dependencies = [
     "accelerate",
     "matplotlib",
     "cmaes",
+    "umap-learn",
 ]

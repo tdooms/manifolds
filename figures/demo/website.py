@@ -19,7 +19,7 @@ torch.set_grad_enabled(False)
 model_name = "Qwen/Qwen3-0.6B-Base"
 
 tokenizer = AutoTokenizer.from_pretrained(model_name)
-model = AutoModelForCausalLM.from_pretrained(model_name, torch_dtype=torch.float16, device_map="cuda")
+model = AutoModelForCausalLM.from_pretrained(model_name, dtype=torch.float16, device_map="cuda")
 tokenize = lambda dataset: tokenizer(dataset["text"], truncation=True, padding=True, max_length=256)
 
 dataset = load_dataset("HuggingFaceFW/fineweb-edu", name="sample-10BT", split="train", streaming=True).with_format("torch")

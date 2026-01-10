@@ -16,7 +16,6 @@ import wandb
 
 from torch.backends import opt_einsum
 opt_einsum.strategy = "auto-hq"
-torch.set_float32_matmul_precision('medium')
 # %%
 model_name = "Qwen/Qwen3-0.6B-Base"
 # model_name = "Qwen/Qwen3-1.7B-Base"
@@ -32,20 +31,21 @@ dataset = load_dataset("HuggingFaceFW/fineweb-edu", name="sample-10BT", split="t
 dataset = dataset.map(tokenize, batched=True)
 # %%
 max_steps = 2**10
-project = "bae"
-# project = None
+# project = "bae"
+project = None
 
 # Initialize the autoencoder
-params = dict(d_model=model.config.hidden_size, layer=18, expansion=16, alpha=1.0)
-autoencoder = Autoencoder.from_config("combined", version=0, **params).cuda().type(model.dtype)
+params = dict(d_model=model.config.hidden_size, layer=18, expansion=16, bottleneck=4, alpha=0.1, beta=1.0)
+autoencoder = Autoencoder.from_config("mixed", version=1, **params).cuda().type(model.dtype)
 
 # Initialize optimizers and learning rate scheduler
 muon = Muon([p for p in autoencoder.parameters() if p.ndim >= 2], lr=0.03, weight_decay=0)
-# adam = Adam([p for p in autoencoder.parameters() if p.ndim < 2], lr=0.001, weight_decay=0)
+adam = Adam([p for p in autoencoder.parameters() if p.ndim < 2], lr=0.001, weight_decay=0)
 scheduler = LinearLR(muon, start_factor=1.0, end_factor=0.0, total_iters=max_steps)
 
 # Set up the data sampler
-hooked = Hooked(model, module=Input(model.model.layers[autoencoder.config.layer]))
+# hooked = Hooked(model, module=Input(model.model.layers[autoencoder.config.layer]))
+hooked = Hooked(model, module=Input(model.model.layers[autoencoder.config.layer].mlp))
 progress = tqdm(zip(range(max_steps), BatchSampler(hooked, dataset)), total=max_steps)
 
 # Set up wandb logging
@@ -62,15 +62,15 @@ for step, (acts, batch) in progress:
     metrics['train/grad_norm'] = torch.nn.utils.get_total_norm(autoencoder.parameters())
     metrics['train/weight_norm'] = torch.nn.utils.get_total_norm([p.data for p in autoencoder.parameters()])
 
-    progress.set_description(f"loss = {float(loss):.3f} | mse = {float(metrics['mse']):.3f}")
+    progress.set_description(f"loss = {float(loss):.3f} | mse = {float(metrics['mse']):.3f} | reg = {float(metrics['reg']):.3f}")
     
     run.log(metrics, step=step, commit=True) if project else None
     
     muon.zero_grad()
-    # adam.zero_grad()
+    adam.zero_grad()
     loss.backward()
     muon.step()
-    # adam.step()
+    adam.step()
     scheduler.step()
     
 run.finish() if project else None

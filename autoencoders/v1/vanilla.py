@@ -11,8 +11,8 @@ class Vanilla(Autoencoder, kind="vanilla", version=1):
     """A tensor-based autoencoder class which mixes its features."""
     def __init__(self, config) -> None:
         super().__init__(config)
-        self.tiles = 4
-        self.inds = list(combinations_with_replacement(range(0, self.tiles), 2))
+        self.tiles = config.tiles
+        self.inds = list(combinations_with_replacement(range(0, config.tiles), 2))
 
         self.left = nn.Linear(config.d_model, config.d_features, bias=True)
         self.right = nn.Linear(config.d_model, config.d_features, bias=True)

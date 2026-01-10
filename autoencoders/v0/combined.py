@@ -11,8 +11,8 @@ class Combined(Autoencoder, kind="combined", version=0):
     """A tensor-based autoencoder class which mixes its features."""
     def __init__(self, config) -> None:
         super().__init__(config)
-        self.tiles = 4
-        self.inds = list(combinations_with_replacement(range(0, self.tiles), 2))
+        self.tiles = config.tiles
+        self.inds = list(combinations_with_replacement(range(0, config.tiles), 2))
         
         ints = torch.arange(1, self.config.d_features + 1, dtype=torch.float).flip(0)
         self.counts = nn.Buffer(ints / self.config.d_features, persistent=False)

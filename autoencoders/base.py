@@ -2,6 +2,7 @@ import torch
 import os
 import json
 import shutil
+import math
 
 from torch import nn
 from abc import abstractmethod
@@ -15,41 +16,50 @@ from typing import List
 class Config:
     def __init__(
         self,
-        layer: int,                     # Layer to hook the model at
-        d_model: int,                   # Model dimension at the hook point
-        expansion: int = 16,            # Expansion factor for the autoencoder
-        alpha: float = 0.0,             # Regularisation for activation-based/batch-wise Hoyer sparsity
-        beta: float = 0.0,              # Regularisation for weight-based/feature-wise Hoyer sparsity
-        kind: str = "undefined",        # The autoencoder kind (e.g., "vanilla", "ordered", etc.)
-        version: int = 0,               # The autoencoder version
-        bottleneck: int | None = None,  # Bottleneck expansion factor for the Mixed autoencoders
-        tags: List[str] | None = None,  # Tags to identify the model
-        **kwargs                        # Absorbs any extra arguments
+        d_model: int,                       # Model dimension at the hook point
+        expansion: int | None = 4,          # Expansion factor for the autoencoder
+        bottleneck: int | None = 2,         # Bottleneck expansion factor for the Mixed autoencoders
+        d_features: int | None = None,      # Direct feature count (overrides expansion)
+        d_composites: int | None = None,    # Direct bottleneck dim (overrides bottleneck multiplier)
+        alpha: float = 0.0,                 # Regularisation for activation-based/batch-wise Hoyer sparsity
+        beta: float = 0.0,                  # Regularisation for weight-based/feature-wise Hoyer sparsity
+        layer: int | None = None,           # Layer to hook the model at
+        kind: str = "undefined",            # The autoencoder kind (e.g., "vanilla", "ordered", etc.)
+        version: int = 0,                   # The autoencoder version
+        tags: List[str] | None = None,      # Tags to identify the model
+        tiles: int | None = None,           # Number of tiles for tensor products
+        **kwargs                            # Absorbs any extra arguments
     ):
-        self.layer = layer
+        
         self.d_model = d_model
         self.expansion = expansion
         self.bottleneck = bottleneck
         self.alpha = alpha
         self.beta = beta
+        self.layer = layer
         self.kind = kind
         self.version = version
         self.tags = tags or []
+        self._d_features = d_features
+        self._d_composites = d_composites
+        self.tiles = tiles or math.ceil(self.d_features / 4096)
         self.kwargs = kwargs
-   
+
     @property
     def d_features(self) -> int:
-        return int(self.d_model * self.expansion)
-   
+        return self._d_features or int(self.d_model * self.expansion)
+
     @property
-    def d_bottleneck(self) -> int:
-        return int(self.d_model * (self.bottleneck or 2))
+    def d_composites(self) -> int:
+        return self._d_composites or int(self.d_model * self.bottleneck)
     
     @property
     def name(self):
         version = [f"v{self.version}"] if self.version > 0 else []
         return '-'.join([self.kind, *version, f"l{self.layer:02d}", f"x{self.expansion}", f"a{int(self.alpha*100)}", f"b{int(self.beta*100)}", *self.tags])
-        
+    
+    def __str__(self):
+        return self.__dict__.__str__()
 
 class Autoencoder(nn.Module):
     """A sparse tensor network autoencoder class."""
@@ -66,7 +76,7 @@ class Autoencoder(nn.Module):
     def __init__(self, config: Config) -> None:
         super().__init__()
         self.config = config
-        
+    
     def _like(self):
         return dict(device=next(self.parameters()).device, dtype=next(self.parameters()).dtype)
     
