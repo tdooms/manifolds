@@ -1,9 +1,12 @@
 /.venv
+/_activations
 /_checkpoints
 /_logs
+/_weights
 /uv.lock
-/weights
-/wandb
+/artifacts/cache
+/artifacts/figures
+workspace/transient/
 
 __pycache__/
 *.pyc

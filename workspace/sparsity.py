@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from autoencoders import Autoencoder
-from utils.functions import hoyer_density
+from autoencoders.analysis.functions import hoyer_density
 from figures.constants import FONT
 from autoencoders.utils import Hooked, Input
 

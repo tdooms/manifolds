@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from autoencoders import Autoencoder
-from utils.functions import inv_hoyer
+from autoencoders.analysis.functions import inv_hoyer
 
 import plotly.express as px
 import torch

@@ -7,9 +7,9 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from datasets import Dataset, load_dataset
 from einops import einsum
 
-from utils.maxact import MaxAct
-from utils.manifold import Manifold
-from utils.functions import *
+from autoencoders.analysis.maxact import MaxAct
+from autoencoders.analysis.manifold import Manifold
+from autoencoders.analysis.functions import *
 from autoencoders import Autoencoder
 
 import plotly.express as px

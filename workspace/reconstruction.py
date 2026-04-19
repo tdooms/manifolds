@@ -5,7 +5,7 @@
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from datasets import Dataset, load_dataset
 
-from utils import MaxAct
+from autoencoders.analysis import MaxAct
 from autoencoders import Autoencoder
 
 import torch
