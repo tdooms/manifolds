@@ -30,10 +30,8 @@ class Manifold:
         device = sampler.device
         forms = forms.float().to(device)
 
-        # Eigendecompose in fp64 (sparse forms have repeated zero eigvals); cast back to fp32 once.
         # |B| = V diag(|λ|) Vᵀ is the PSD form for non-cancelling colour: xᵀ|B|x ≥ 0 always.
-        eigvals_64, eigvecs_64 = torch.linalg.eigh(forms.double())
-        eigvals, eigvecs = eigvals_64.float(), eigvecs_64.float()
+        eigvals, eigvecs = torch.linalg.eigh(forms)
         top3 = eigvals.abs().topk(3, dim=-1).indices
         bases = eigvecs.take_along_dim(top3.unsqueeze(1), dim=2)
         top_eigvals = eigvals.take_along_dim(top3, dim=1)
