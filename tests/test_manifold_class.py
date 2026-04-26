@@ -1,8 +1,8 @@
 """End-to-end tests for ``Manifold``: build a real cache, instantiate the class, check invariants.
 
-These tests exercise ``Manifold.__init__`` against known activations — not standalone formulas —
-so a regression in the class itself (wrong exponent, wrong preprocessing, etc.) fails a test.
-Internal storage is always ``[N, M, ...]``; single-form callers index ``[:, 0]``.
+These exercise ``Manifold.__init__`` against known activations — not standalone formulas — so a
+regression in the class itself (wrong exponent, wrong preprocessing, etc.) fails a test.
+Internal storage is always ``[n, m, ...]``; single-form callers index ``[:, 0]``.
 """
 import torch
 from einops import einsum
@@ -12,7 +12,7 @@ from autoencoders.utils.cache import CachedSampler
 
 
 class _FakeBase:
-    """Deterministic (acts, {'input_ids','attention_mask'}) stream, same shape as test_cache.FakeBase."""
+    """Deterministic ``(acts, batch)`` stream — same shape contract as ``test_cache.FakeBase``."""
     def __init__(self, n_steps, batch=2, seq=4, dim=8):
         self.n_steps, self.batch, self.seq, self.dim = n_steps, batch, seq, dim
 
@@ -20,34 +20,31 @@ class _FakeBase:
         for i in range(self.n_steps):
             yield (
                 torch.full((self.batch, self.seq, self.dim), float(i)),
-                {"input_ids": torch.full((self.batch, self.seq), 1000 + i, dtype=torch.int64),
-                 "attention_mask": torch.full((self.batch, self.seq), i % 2, dtype=torch.int64)},
+                {"input_ids":      torch.full((self.batch, self.seq), 1000 + i, dtype=torch.int64),
+                 "attention_mask": torch.full((self.batch, self.seq), i % 2,    dtype=torch.int64)},
             )
 
 
 class _RandomBase:
-    """Yields random activations — needed when tokens must span ℝ^d (e.g. sign / rotation tests)."""
+    """Random-activation stream — needed when tokens must span ℝ^d (sign / rotation tests)."""
     def __init__(self, n_steps, batch=2, seq=4, dim=8, seed=0):
         g = torch.Generator().manual_seed(seed)
-        self.batches = [(
-            torch.randn(batch, seq, dim, generator=g),
-            {"input_ids": torch.arange(1000 + i * batch * seq, 1000 + (i + 1) * batch * seq, dtype=torch.int64).view(batch, seq),
-             "attention_mask": torch.ones(batch, seq, dtype=torch.int64)},
-        ) for i in range(n_steps)]
+        self.batches = [
+            (torch.randn(batch, seq, dim, generator=g),
+             {"input_ids":      torch.arange(1000 + i * batch * seq,
+                                             1000 + (i + 1) * batch * seq, dtype=torch.int64).view(batch, seq),
+              "attention_mask": torch.ones(batch, seq, dtype=torch.int64)})
+            for i in range(n_steps)
+        ]
 
     def __iter__(self):
         yield from self.batches
 
 
 class _IdAE:
-    """Minimal AE duck-type for Manifold: identity preprocessing (mu=0)."""
+    """Identity-preprocess duck-type for ``Manifold`` (mu = 0)."""
     def preprocess(self, x):
         return x
-
-
-class _FakeTokenizer:
-    def convert_ids_to_tokens(self, ids):
-        return [f"t{int(i)}" for i in ids]
 
 
 def _build_cache(tmp_path, steps, batch=2, seq=4, dim=8, base_cls=_FakeBase):
@@ -59,22 +56,28 @@ def _build_cache(tmp_path, steps, batch=2, seq=4, dim=8, base_cls=_FakeBase):
     return CachedSampler(path=tmp_path, device="cpu")
 
 
+def _empty_features(m, d):
+    """Placeholder feature dicts (no constituents) — for tests that build forms directly."""
+    return [{"weights": torch.empty(0),
+             "left":    torch.empty(0, d),
+             "right":   torch.empty(0, d),
+             "indices": torch.empty(0, dtype=torch.long)} for _ in range(m)]
+
+
 def _random_form(dim, seed):
     g = torch.Generator().manual_seed(seed)
     f = torch.randn(dim, dim, generator=g)
     return 0.5 * (f + f.T)
 
 
-def test_manifold_vals_equal_xtBx(tmp_path):
-    """For every non-masked token, ``Manifold.vals[i, 0] == x_iᵀ B x_i`` — the identity the renderer relies on."""
+def test_manifold_vals_match_xt_b_x(tmp_path):
+    """For every non-masked token, ``vals[i, 0] == x_iᵀ B x_i`` — the identity the renderer relies on."""
     steps, batch, seq, dim = 4, 2, 4, 8
     sampler = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim)
     form = _random_form(dim, seed=0)
 
-    m = Manifold(_IdAE(), sampler, _FakeTokenizer(), form, steps=steps)
+    m = Manifold(_IdAE(), sampler, form[None], _empty_features(1, dim), steps=steps)
 
-    # FakeBase masks = i % 2 at every position. CachedSampler.__iter__ zeros pos 0 (BOS sink),
-    # so odd-i steps contribute (seq-1) tokens each and even-i steps contribute none.
     expected = []
     for i in range(steps):
         if i % 2 == 0:
@@ -96,7 +99,7 @@ def test_manifold_feats_are_top3_eigvec_projections(tmp_path):
     eigvals, eigvecs = torch.linalg.eigh(form.double())
     inds = eigvals.abs().topk(3).indices
 
-    m = Manifold(_IdAE(), sampler, _FakeTokenizer(), form, steps=steps)
+    m = Manifold(_IdAE(), sampler, form[None], _empty_features(1, dim), steps=steps)
 
     expected = []
     for i in range(steps):
@@ -114,11 +117,11 @@ def test_manifold_respects_attention_mask(tmp_path):
     sampler = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim)
     form = _random_form(dim, seed=2)
 
-    m = Manifold(_IdAE(), sampler, _FakeTokenizer(), form, steps=steps)
+    m = Manifold(_IdAE(), sampler, form[None], _empty_features(1, dim), steps=steps)
     n = (steps // 2) * batch * (seq - 1)
-    assert m.vals.shape == (n, 1)
+    assert m.vals.shape  == (n, 1)
     assert m.feats.shape == (n, 1, 3)
-    assert m.ids.shape == (n,)
+    assert m.ids.shape   == (n,)
 
 
 def test_manifold_vals_span_both_signs(tmp_path):
@@ -127,19 +130,19 @@ def test_manifold_vals_span_both_signs(tmp_path):
     sampler = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim, base_cls=_RandomBase)
     form = _random_form(dim, seed=3)
 
-    m = Manifold(_IdAE(), sampler, _FakeTokenizer(), form, steps=steps)
+    m = Manifold(_IdAE(), sampler, form[None], _empty_features(1, dim), steps=steps)
     v = m.vals[:, 0]
     assert (v > 0).any() and (v < 0).any()
 
 
 def test_manifold_vals_are_linear_in_form(tmp_path):
-    """B → αB ⇒ vals → α·vals. Any non-linear-in-form bug fails this."""
+    """B → αB ⇒ vals → α·vals."""
     steps, batch, seq, dim = 4, 2, 4, 16
     sampler = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim, base_cls=_RandomBase)
     form = _random_form(dim, seed=4)
 
-    m_1 = Manifold(_IdAE(), sampler, _FakeTokenizer(), form, steps=steps)
-    m_a = Manifold(_IdAE(), sampler, _FakeTokenizer(), 2.5 * form, steps=steps)
+    m_1 = Manifold(_IdAE(), sampler, form[None],         _empty_features(1, dim), steps=steps)
+    m_a = Manifold(_IdAE(), sampler, (2.5 * form)[None], _empty_features(1, dim), steps=steps)
     assert torch.allclose(m_a.vals[:, 0], 2.5 * m_1.vals[:, 0], atol=1e-4)
 
 
@@ -148,18 +151,18 @@ def test_manifold_vals_are_zero_for_zero_form(tmp_path):
     steps, batch, seq, dim = 2, 2, 4, 16
     sampler = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim, base_cls=_RandomBase)
 
-    m = Manifold(_IdAE(), sampler, _FakeTokenizer(), torch.zeros(dim, dim), steps=steps)
+    m = Manifold(_IdAE(), sampler, torch.zeros(1, dim, dim), _empty_features(1, dim), steps=steps)
     assert torch.allclose(m.vals[:, 0], torch.zeros_like(m.vals[:, 0]), atol=1e-6)
 
 
 def test_manifold_vals_norm_squared_for_identity_form(tmp_path):
-    """B = I ⇒ xᵀBx = ‖x‖² per token — token-by-token check."""
+    """B = I ⇒ xᵀBx = ‖x‖² per token."""
     steps, batch, seq, dim = 2, 2, 4, 16
     sampler = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim, base_cls=_RandomBase)
 
-    m = Manifold(_IdAE(), sampler, _FakeTokenizer(), torch.eye(dim), steps=steps)
+    m = Manifold(_IdAE(), sampler, torch.eye(dim)[None], _empty_features(1, dim), steps=steps)
 
-    base = _RandomBase(steps, batch, seq, dim, seed=0)                      # default seed matches _build_cache
+    base = _RandomBase(steps, batch, seq, dim, seed=0)
     expected = torch.cat([acts[:, 1:].square().sum(-1).flatten() for acts, _ in base.batches])
     assert torch.allclose(m.vals[:, 0], expected, atol=1e-4)
 
@@ -171,32 +174,29 @@ def test_manifold_vals_rotation_invariant(tmp_path):
 
     base = _RandomBase(steps, batch, seq, dim, seed=6)
     g = torch.Generator().manual_seed(7)
-    Q, _ = torch.linalg.qr(torch.randn(dim, dim, generator=g))
+    q, _ = torch.linalg.qr(torch.randn(dim, dim, generator=g))
 
     rotated = _RandomBase(steps, batch, seq, dim, seed=6)
-    rotated.batches = [(a @ Q.T, b) for a, b in base.batches]
+    rotated.batches = [(a @ q.T, b) for a, b in base.batches]
 
-    CachedSampler(base=base, path=tmp_path / "a",
-                  meta={"model_name": "fake", "hook_layer": 0, "hook_target": "mlp"},
-                  steps=steps, shard_size=4, device="cpu").build()
-    CachedSampler(base=rotated, path=tmp_path / "b",
-                  meta={"model_name": "fake", "hook_layer": 0, "hook_target": "mlp"},
-                  steps=steps, shard_size=4, device="cpu").build()
+    meta = {"model_name": "fake", "hook_layer": 0, "hook_target": "mlp"}
+    CachedSampler(base=base,    path=tmp_path / "a", meta=meta, steps=steps, shard_size=4, device="cpu").build()
+    CachedSampler(base=rotated, path=tmp_path / "b", meta=meta, steps=steps, shard_size=4, device="cpu").build()
 
     m_a = Manifold(_IdAE(), CachedSampler(path=tmp_path / "a", device="cpu"),
-                   _FakeTokenizer(), form, steps=steps)
+                   form[None],          _empty_features(1, dim), steps=steps)
     m_b = Manifold(_IdAE(), CachedSampler(path=tmp_path / "b", device="cpu"),
-                   _FakeTokenizer(), Q @ form @ Q.T, steps=steps)
+                   (q @ form @ q.T)[None], _empty_features(1, dim), steps=steps)
     assert torch.allclose(m_a.vals[:, 0], m_b.vals[:, 0], atol=1e-4)
 
 
 def test_manifold_batched_matches_per_composite(tmp_path):
-    """Batched form ``[M, d, d]`` produces ``vals[:, m]`` identical to a per-composite call."""
+    """Batched ``[m, d, d]`` produces ``vals[:, i]`` identical to a per-composite call."""
     steps, batch, seq, dim = 4, 2, 4, 12
     sampler = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim, base_cls=_RandomBase)
     forms = torch.stack([_random_form(dim, seed=s) for s in (10, 11, 12)])
 
-    m_batched = Manifold(_IdAE(), sampler, _FakeTokenizer(), forms, steps=steps)
-    for m_idx in range(forms.size(0)):
-        m_one = Manifold(_IdAE(), sampler, _FakeTokenizer(), forms[m_idx], steps=steps)
-        assert torch.allclose(m_batched.vals[:, m_idx], m_one.vals[:, 0], atol=1e-5)
+    m_batched = Manifold(_IdAE(), sampler, forms, _empty_features(forms.size(0), dim), steps=steps)
+    for i in range(forms.size(0)):
+        m_one = Manifold(_IdAE(), sampler, forms[i:i + 1], _empty_features(1, dim), steps=steps)
+        assert torch.allclose(m_batched.vals[:, i], m_one.vals[:, 0], atol=1e-5)

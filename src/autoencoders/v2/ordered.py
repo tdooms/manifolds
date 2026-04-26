@@ -1,9 +1,9 @@
-import torch
-
-from torch import nn
-from quimb.tensor import Tensor
-
 from itertools import combinations_with_replacement
+
+import torch
+from quimb.tensor import Tensor
+from torch import nn
+
 from autoencoders.base import Autoencoder, Config
 from autoencoders.utils import tiled_masked_product
 

@@ -9,14 +9,13 @@ import pathlib
 import hydra
 import torch
 import wandb
-
+from datasets import load_dataset
 from omegaconf import DictConfig, OmegaConf
+from torch.backends import opt_einsum
 from torch.optim import Muon
 from torch.optim.lr_scheduler import LinearLR
-from torch.backends import opt_einsum
 from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
-from datasets import load_dataset
 
 from autoencoders import Autoencoder
 from autoencoders.utils import BatchSampler, CachedSampler, Hooked, Input, Sparsifier, hook_module

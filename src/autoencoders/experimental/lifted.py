@@ -1,13 +1,12 @@
 import torch
-
-from torch import nn
-from torch.optim.lr_scheduler import LinearLR
 from einops import einsum
 from quimb.tensor import Tensor
-
+from torch import nn
 from torch.optim import Muon
+from torch.optim.lr_scheduler import LinearLR
 
-from autoencoders.base import Autoencoder, Config, masked_mean, block_indices
+from autoencoders.base import Autoencoder, Config, block_indices, masked_mean
+
 
 class TopK(nn.Module):
     """A module that selects the top-k features from the input."""
@@ -20,9 +19,9 @@ class TopK(nn.Module):
 
         mask = torch.zeros_like(x)
         mask.scatter_(-1, indices, 1)
-        
+
         return x * mask
-    
+
 class Lifted(Autoencoder, kind="lifted"):
     """A tensor-based autoencoder class which mixes its features."""
     def __init__(self, model, config) -> None:
@@ -30,7 +29,7 @@ class Lifted(Autoencoder, kind="lifted"):
 
         self.ileft = nn.Parameter(torch.empty(config.d_features, config.d_model))
         self.iright = nn.Parameter(torch.empty(config.d_features, config.d_model))
-        
+
         self.oleft = nn.Parameter(torch.empty(config.d_features, config.d_model))
         self.oright = nn.Parameter(torch.empty(config.d_features, config.d_model))
 
@@ -47,13 +46,13 @@ class Lifted(Autoencoder, kind="lifted"):
     @staticmethod
     def from_config(model, **kwargs):
         return Lifted(model, Config(kind="lifted", **kwargs))
-    
+
     def kernel(self):
         return (self.oleft @ self.oleft.T) * (self.oright @ self.oright.T)
 
     def network(self, mod='inp'):
         pass
-    
+
     def features(self, acts):
         return self.act(nn.functional.linear(acts, self.ileft) * nn.functional.linear(acts, self.iright))
 
@@ -61,7 +60,7 @@ class Lifted(Autoencoder, kind="lifted"):
     def loss(self, acts, mask, alpha):
         f1 = self.features(acts)
         f2 = nn.functional.linear(acts, self.oleft) * nn.functional.linear(acts, self.oright)
-        
+
         # Compute the self and cross terms of the loss
         recons = einsum(f1, f1, self.kernel(), "... h1, ... h2, h1 h2 -> ...")
         # recons = tiled_inner_product(f1, self.oleft, self.oright, self.inds)

@@ -1,12 +1,12 @@
 import torch
-
-from torch import nn
-from torch.optim.lr_scheduler import LinearLR
 from einops import einsum
 from quimb.tensor import Tensor
-
+from torch import nn
 from torch.optim import Muon
+from torch.optim.lr_scheduler import LinearLR
+
 from autoencoders.base import Autoencoder, Config, hoyer_density, masked_mean
+
 
 class Biased(Autoencoder, kind="biased"):
     """A tensor-based autoencoder class which mixes its features."""
@@ -18,14 +18,14 @@ class Biased(Autoencoder, kind="biased"):
 
         torch.nn.init.orthogonal_(self.left.weight)
         torch.nn.init.orthogonal_(self.right.weight)
-        
+
         torch.nn.init.zeros_(self.left.bias)
         torch.nn.init.zeros_(self.right.bias)
 
     @staticmethod
     def from_config(model, **kwargs):
         return Biased(model, Config(kind="biased", **kwargs))
-    
+
     def kernel(self):
         l = torch.cat([self.left.bias[:, None], self.left.weight], dim=1)
         r = torch.cat([self.right.bias[:, None], self.right.weight], dim=1)
@@ -37,18 +37,18 @@ class Biased(Autoencoder, kind="biased"):
         return Tensor(u, inds=[f"s:{mod}", f'f:{mod}', f'i:0'], tags=['U']) \
              & Tensor(u, inds=[f"s:{mod}", f'f:{mod}', f'i:1'], tags=['U']) \
              & Tensor(torch.tensor([1, -1], **self._like()) / 4.0, inds=[f's:{mod}'], tags=['S'])
-    
+
     def features(self, acts):
         return self.left(acts) * self.right(acts)
 
     @torch.compile(fullgraph=True)
     def loss(self, acts, mask, alpha):
         # f = self.features(acts)
-        
+
         # # Compute the regularisation term
         # density = hoyer_density(f).mean()
         # reg = 1.0 - alpha * sparsity
-        
+
         # # Compute the self and cross terms of the loss
         # recons = einsum(f, f, self.kernel(), "... h1, ... h2, h1 h2 -> ...")
         # cross = f.square().sum(-1)
