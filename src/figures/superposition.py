@@ -22,12 +22,12 @@ COLOURS = ("#1f77b4", "#d62728", "#2ca02c")
 
 def _add_region(fig, xs, ys, F, colour):
     fig.add_trace(go.Heatmap(
-        x=xs.numpy(), y=ys.numpy(), z=(F > 1).to(torch.float32).numpy().T,
+        x=xs, y=ys, z=(F > 1).to(torch.float32).T,
         colorscale=[[0, "rgba(0,0,0,0)"], [1, colour]],
         showscale=False, opacity=0.28, hoverinfo="skip", zmin=0, zmax=1,
     ))
     fig.add_trace(go.Contour(
-        x=xs.numpy(), y=ys.numpy(), z=F.numpy().T,
+        x=xs, y=ys, z=F.T,
         contours=dict(start=1, end=1, size=1, coloring="lines"),
         colorscale=[[0, colour], [1, colour]],
         autocolorscale=False, showscale=False, line_width=2, hoverinfo="skip",

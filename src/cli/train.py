@@ -1,7 +1,7 @@
 """Hydra-driven training entry point.
 
     uv run train                                                # defaults
-    uv run train autoencoder.kind=mixed sparsifier.topk=0.1
+    uv run train autoencoder.kind=mixed sparsifier.nnz=0.1
     uv run train --multirun autoencoder.hoyer=0.0,0.1,0.5
 """
 import pathlib
@@ -11,7 +11,7 @@ import torch
 import wandb
 
 from omegaconf import DictConfig, OmegaConf
-from torch.optim import Adam, Muon
+from torch.optim import Muon
 from torch.optim.lr_scheduler import LinearLR
 from torch.backends import opt_einsum
 from tqdm import tqdm
@@ -19,12 +19,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from datasets import load_dataset
 
 from autoencoders import Autoencoder
-from autoencoders.utils import BatchSampler, CachedSampler, Hooked, Input, Sparsifier
-
-
-def _hook_module(model, layer: int, target: str):
-    block = model.model.layers[layer]
-    return {"layer": block, "mlp": block.mlp}[target]
+from autoencoders.utils import BatchSampler, CachedSampler, Hooked, Input, Sparsifier, hook_module
 
 
 @hydra.main(config_path="conf", config_name="train", version_base=None)
@@ -41,23 +36,24 @@ def main(cfg: DictConfig) -> None:
     autoencoder = Autoencoder.from_config(
         d_model=model.config.hidden_size,
         layer=cfg.hook_layer,
+        hook_target=cfg.hook_target,
         **OmegaConf.to_container(cfg.autoencoder, resolve=True),
     ).cuda().type(model.dtype)
 
-    muon = Muon([p for p in autoencoder.parameters() if p.ndim >= 2], lr=cfg.muon_lr, weight_decay=0)
-    adam = Adam([p for p in autoencoder.parameters() if p.ndim < 2], lr=cfg.adam_lr, weight_decay=0)
+    # All v2 params are 2D (weights only, no biases), so a single Muon optimiser handles everything.
+    muon = Muon(list(autoencoder.parameters()), lr=cfg.muon_lr, weight_decay=0)
     scheduler = LinearLR(muon, start_factor=1.0, end_factor=0.0, total_iters=cfg.steps)
 
     sparsifier = Sparsifier(
         [autoencoder.down] if hasattr(autoencoder, "down") else [],
-        topk=cfg.sparsifier.topk,
+        nnz=cfg.sparsifier.nnz,
         total_steps=cfg.steps,
         warmup=cfg.sparsifier.warmup,
         finetune=cfg.sparsifier.finetune,
         power=cfg.sparsifier.power,
     )
 
-    hooked = Hooked(model, module=Input(_hook_module(model, cfg.hook_layer, cfg.hook_target)))
+    hooked = Hooked(model, module=Input(hook_module(model, cfg.hook_layer, cfg.hook_target)))
     sampler = BatchSampler(hooked, dataset, batch_size=cfg.data.batch_size, n_ctx=cfg.data.sequence_length)
     if cfg.activations is not None:
         sampler = CachedSampler(
@@ -75,6 +71,8 @@ def main(cfg: DictConfig) -> None:
                 "dtype": str(model.dtype),
             },
         )
+        sampler.build()
+        autoencoder.mu.copy_(sampler.mu.to(autoencoder.mu))
     progress = tqdm(zip(range(cfg.steps), sampler), total=cfg.steps)
 
     base = cfg.model_name.lower().split('/')[-1]
@@ -86,7 +84,6 @@ def main(cfg: DictConfig) -> None:
         loss, metrics = autoencoder.loss_fn(acts, batch['attention_mask'], scale)
 
         muon.zero_grad()
-        adam.zero_grad()
         loss.backward()
 
         params = list(autoencoder.parameters())
@@ -97,12 +94,11 @@ def main(cfg: DictConfig) -> None:
         metrics['train/weight_norm'] = torch.nn.utils.get_total_norm([p.data for p in params])
         metrics['train/nnz'] = sparsifier.nnz
 
-        progress.set_description(f"loss = {loss:.3f} | mse = {metrics['train/mse']:.3f} | hoyer = {metrics['train/hoyer']:.3f} | nnz = {metrics['train/nnz']:.1f}")
+        progress.set_description(f"loss = {loss:.5f} | mse = {metrics['train/mse']:.5f} | hoyer = {metrics['train/hoyer']:.4f} | nnz = {metrics['train/nnz']:.3f}")
 
         run.log(metrics, step=step, commit=True) if run else None
 
         muon.step()
-        adam.step()
         scheduler.step()
         sparsifier.step()
 

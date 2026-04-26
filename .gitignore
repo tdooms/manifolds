@@ -6,6 +6,8 @@
 /uv.lock
 /artifacts/cache
 /artifacts/figures
+/artifacts/manifolds
+/artifacts/diagnostics
 workspace/transient/
 
 __pycache__/

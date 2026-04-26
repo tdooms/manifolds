@@ -13,11 +13,9 @@ uv sync
 Once set up, an autoencoder can be loaded as follows:
 
 ```python
-# Load the autoencoder used to generate the manifold from the paper
-autoencoder = Autoencoder.load("Qwen/Qwen3-0.6B-Base", "mixed", layer=18, expansion=16, alpha=1.0, hf=True)
+# Load a v2 mixed autoencoder
+autoencoder = Autoencoder.load("Qwen/Qwen3-0.6B-Base", "mixed", layer=18, expansion=12, bottleneck=4, hoyer=0.3)
 ```
-
-> There's currently a bug in the ``combined`` autoencoder implementation. I've not yet had the time to track it down.
 
 ## Documentation
 
@@ -27,12 +25,9 @@ Work in progress, the idea is to have a precise walkthrough of some more critica
 
 ### Autoencoders
 
-The meat of the repo, pending some rewrites and documentation.
+``v2`` is the canonical version: bias-free, RMS-normalised input, MSE-as-SSE/d_model² loss in [0,1]. Earlier ``v0``/``v1`` paper versions have been retired — see git history if you need them.
 
-``v0`` contains the autoencoders from the original paper.
-``v1`` contains improved autoencoders that use biases to describe more general manifold.
-
-There is also a subfolder ``experimental`` which contains some semi-working versions for quick iterations.
+There is also a subfolder ``experimental`` which contains alternative architectures (biased, lifted, baseline, spade, manifold-AE) for quick iterations.
 
 ### Workspace
 

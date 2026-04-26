@@ -18,16 +18,13 @@ class Mixed(Autoencoder, kind="mixed", version=2):
         self.tiles = config.tiles
         self.inds = list(combinations_with_replacement(range(0, config.tiles), 2))
 
-        self.left = nn.Linear(config.d_model, config.d_features, bias=True)
-        self.right = nn.Linear(config.d_model, config.d_features, bias=True)
+        self.left = nn.Linear(config.d_model, config.d_features, bias=False)
+        self.right = nn.Linear(config.d_model, config.d_features, bias=False)
         self.down = nn.Linear(config.d_features, config.d_composites, bias=False)
 
         torch.nn.init.orthogonal_(self.left.weight.data)
         torch.nn.init.orthogonal_(self.right.weight.data)
         torch.nn.init.orthogonal_(self.down.weight.data)
-
-        torch.nn.init.zeros_(self.left.bias.data)
-        torch.nn.init.zeros_(self.right.bias.data)
 
     @staticmethod
     def from_config(**kwargs):
@@ -41,26 +38,22 @@ class Mixed(Autoencoder, kind="mixed", version=2):
              & Tensor(torch.tensor([1, -1], **self._like()) / 4.0, inds=[f's:{mod}'], tags=['S'])
 
     def forward(self, x):
-        x = x * x.square().mean(dim=-1, keepdim=True).rsqrt()
+        x = self.preprocess(x)
         return self.left(x) * self.right(x)
 
     @torch.compile(fullgraph=True)
     def loss_fn(self, x, mask, scale):
-        # Compute features and the mixed bottleneck representation
-        f = self(x).flatten(0, -2)
-        h = nn.functional.linear(f, self.down.weight)
-        g = nn.functional.linear(h, self.down.weight.T)
+        x = self.preprocess(x).flatten(0, -2)
 
-        d = density(f, dim=0).mean()
-        reg = scale * self.config.hoyer * d
+        f = self.left(x) * self.right(x)
+        h = self.down(f)
+        g = h @ self.down.weight
 
-        # Compute the reconstruction error over the augmented product space
-        l = torch.cat([self.left.bias[:, None], self.left.weight], dim=1)
-        r = torch.cat([self.right.bias[:, None], self.right.weight], dim=1)
-        recons = tiled_product(g, l, r, self.tiles, self.inds)
-        cross = h.square().sum(-1)
+        # Per-token cosine-sim distance: ‖recon − xxᵀ‖² / ‖xxᵀ‖²  ∈ [0, 1].
+        recon_sq = tiled_product(g, self.left.weight, self.right.weight, self.tiles, self.inds)
+        cross    = h.square().sum(-1)
+        target   = x.square().sum(-1).square()                                     # ‖xxᵀ‖² = ‖x‖⁴ per token
 
-        # MSE per element of the (d+1)² augmented matrix; equals SSE/||X||² in [0,1] under RMS-norm.
-        n = self.config.d_model + 1
-        error = ((recons - 2 * cross + n * n) * mask.flatten()).sum() / (n * n * mask.sum())
-        return error + reg, {"train/mse": error, "train/hoyer": d}
+        error = ((recon_sq - 2 * cross + target) / target.clamp_min(1e-6) * mask.flatten()).sum() / mask.sum()
+        dens  = density(f, dim=0).mean()
+        return error + scale * self.config.hoyer * dens, {"train/mse": error, "train/hoyer": dens}

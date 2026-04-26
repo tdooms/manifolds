@@ -46,6 +46,25 @@ dev = ["pytest", "ruff"]
 line-length = 120
 target-version = "py313"
 
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "N", "UP", "B", "SIM", "PERF", "RUF"]
+ignore = [
+    "E731",                 # lambda assignments are sometimes legit
+    "B008",                 # function call in default arg (field(default_factory=...) etc.)
+    "N803", "N806",         # math-convention single-letter names — we still allow b/t/d/etc. lowercase
+    "RUF001", "RUF002", "RUF003",  # ambiguous-unicode checks — math symbols (×, λ, ⟂) are intentional
+    "RUF012",               # mutable class default — research code, fine
+    "SIM108",               # ternary-over-if — sometimes the if reads better
+    "F722",                 # jaxtyping shape annotations look like forward refs to ruff
+    "B905",                 # zip(strict=...) — torch zip patterns intentionally tolerate length mismatch
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/__init__.py"            = ["F401", "F403"]
+"src/autoencoders/experimental/*" = ["F401", "F841", "E741", "F541"]   # retired v0 code, frozen
+"workspace/transient/*"     = ["E402", "E741", "F541", "E501"]         # interactive scripts
+"tests/*"                   = ["E741"]
+
 [project.scripts]
 train = "cli.train:main"
 extract = "cli.extract:main"

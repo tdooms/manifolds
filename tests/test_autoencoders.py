@@ -3,16 +3,8 @@ import pytest
 import torch
 
 from autoencoders import Autoencoder
-from autoencoders.base import Autoencoder as Base
 
-
-# Variants that use the current Config schema (`d_composites` rather than `d_bottleneck`).
-KINDS = [
-    ("vanilla",  0), ("vanilla",  1), ("vanilla",  2),
-    ("mixed",    1), ("mixed",    2),
-    ("ordered",  2),
-    ("combined", 2),
-]
+KINDS = [("vanilla", 2), ("mixed", 2), ("ordered", 2), ("combined", 2)]
 COMMON = dict(d_model=64, expansion=4, bottleneck=2, hoyer=0.1, layer=0)
 
 

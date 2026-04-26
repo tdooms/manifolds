@@ -1,126 +1,82 @@
+"""Activation cache. Each shard bundles ``shard_size`` steps of acts/input_ids/attention_mask.
+
+Build once: ``CachedSampler(base=..., path=..., steps=N, meta={...}).build()``.
+Read for analysis: ``CachedSampler.open(path, layer=..., hook_target=...)`` — asserts the
+cache's hook config matches the requested values, the one footgun worth guarding.
+
+The iterator zeroes ``attention_mask[:, 0]`` before yielding (attention-sink token at pos 0
+is excluded from every downstream reduction). ``mu`` is the centroid over the same masked
+set, accumulated at build time and exposed via the ``.mu`` property for AE initialisation.
+"""
 import json
 import pathlib
 from dataclasses import dataclass
+from typing import Any
 
-import pandas as pd
 import torch
 from safetensors.torch import load_file, save_file
 from tqdm import tqdm
 
-from autoencoders.utils.samplers import BatchSampler
-
-
-def write_provenance(path: pathlib.Path, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> None:
-    """Long-format provenance table from `[N, B, T]` input_ids and attention_mask.
-
-    One row per activation vector: `(step, batch_idx, position, token_id, attention_mask)`.
-    """
-    n, b, t = input_ids.shape
-    step = torch.arange(n).view(n, 1, 1).expand(n, b, t).reshape(-1)
-    batch_idx = torch.arange(b).view(1, b, 1).expand(n, b, t).reshape(-1)
-    position = torch.arange(t).view(1, 1, t).expand(n, b, t).reshape(-1)
-    pd.DataFrame(
-        {
-            "step": step.to(torch.int32).numpy(),
-            "batch_idx": batch_idx.to(torch.int32).numpy(),
-            "position": position.to(torch.int32).numpy(),
-            "token_id": input_ids.reshape(-1).to(torch.int32).numpy(),
-            "attention_mask": attention_mask.reshape(-1).to(torch.int8).numpy(),
-        }
-    ).to_feather(path)
-
 
 @dataclass
 class CachedSampler:
-    base: BatchSampler
     path: pathlib.Path
-    meta: dict
-    steps: int
+    base: Any = None
+    meta: dict | None = None
+    steps: int = 0
     shard_size: int = 128
     device: str = "cuda"
 
-    def _manifest_path(self) -> pathlib.Path:
-        return self.path / "manifest.json"
+    @property
+    def mu(self) -> torch.Tensor:
+        return torch.tensor(json.loads((self.path / "manifest.json").read_text())["mu"])
 
-    def _shard_path(self, idx: int) -> pathlib.Path:
-        return self.path / f"shard_{idx:04d}.safetensors"
-
-    def _validate(self, manifest: dict) -> None:
-        for k, v in self.meta.items():
-            if manifest.get(k) != v:
-                raise RuntimeError(
-                    f"activation cache at {self.path} mismatches config on '{k}': "
-                    f"cache={manifest.get(k)!r} vs cfg={v!r}"
-                )
-        if manifest["total_steps"] < self.steps:
+    @classmethod
+    def open(cls, path, layer: int, hook_target: str, device: str = "cuda") -> "CachedSampler":
+        path = pathlib.Path(path)
+        manifest = json.loads((path / "manifest.json").read_text())
+        if (manifest["hook_layer"], manifest["hook_target"]) != (layer, hook_target):
             raise RuntimeError(
-                f"activation cache at {self.path} has {manifest['total_steps']} steps, need {self.steps}"
+                f"cache at {path} hook mismatch: "
+                f"cache=(layer={manifest['hook_layer']!r}, target={manifest['hook_target']!r}) "
+                f"vs requested=(layer={layer!r}, target={hook_target!r})"
             )
-
-    def _flush(self, idx: int, acts: list[torch.Tensor], masks: list[torch.Tensor]) -> None:
-        tensors = {
-            "acts": torch.stack(acts, dim=0).contiguous().cpu(),
-            "attention_mask": torch.stack(masks, dim=0).contiguous().cpu(),
-        }
-        tmp = self._shard_path(idx).with_suffix(".safetensors.tmp")
-        save_file(tensors, tmp)
-        tmp.rename(self._shard_path(idx))
+        return cls(path=path, device=device)
 
     def build(self) -> None:
-        mp = self._manifest_path()
-        if mp.exists():
-            manifest = json.loads(mp.read_text())
-            if manifest.get("complete"):
-                self._validate(manifest)
-                return
-
+        if (self.path / "manifest.json").exists(): return
         self.path.mkdir(parents=True, exist_ok=True)
-        buf_acts: list[torch.Tensor] = []
-        buf_masks: list[torch.Tensor] = []
-        all_ids: list[torch.Tensor] = []
-        all_masks: list[torch.Tensor] = []
-        shard_idx = 0
 
-        base_iter = iter(self.base)
-        for _ in tqdm(range(self.steps), desc="caching activations"):
-            acts, batch = next(base_iter)
-            ids_cpu = batch["input_ids"].detach().cpu()
-            mask_cpu = batch["attention_mask"].detach().cpu()
-            buf_acts.append(acts.detach().cpu())
-            buf_masks.append(mask_cpu)
-            all_ids.append(ids_cpu)
-            all_masks.append(mask_cpu)
-            if len(buf_acts) == self.shard_size:
-                self._flush(shard_idx, buf_acts, buf_masks)
-                buf_acts, buf_masks = [], []
-                shard_idx += 1
+        buf, idx = [], 0
+        mu_sum, mu_count = None, 0
+        for _, (acts, batch) in tqdm(zip(range(self.steps), self.base), total=self.steps, desc="caching activations"):
+            sample = {"acts": acts.cpu(), "input_ids": batch["input_ids"].cpu(), "attention_mask": batch["attention_mask"].cpu()}
 
-        if buf_acts:
-            self._flush(shard_idx, buf_acts, buf_masks)
+            valid = sample["attention_mask"].bool()
+            valid[:, 0] = False                                              # drop attention sink at pos 0
+            x = sample["acts"][valid].float()
+            mu_sum = x.sum(0) if mu_sum is None else mu_sum + x.sum(0)
+            mu_count += x.shape[0]
 
-        write_provenance(
-            self.path / "provenance.feather",
-            torch.stack(all_ids, dim=0),
-            torch.stack(all_masks, dim=0),
-        )
-        self._manifest_path().write_text(
-            json.dumps(
-                {**self.meta, "shard_size": self.shard_size, "total_steps": self.steps, "complete": True},
-                indent=2,
-            )
-        )
+            buf.append(sample)
+            if len(buf) == self.shard_size:
+                self._flush(idx, buf); buf, idx = [], idx + 1
+        if buf:
+            self._flush(idx, buf)
+
+        (self.path / "manifest.json").write_text(json.dumps(
+            {**self.meta, "shard_size": self.shard_size, "total_steps": self.steps,
+             "mu": (mu_sum / mu_count).tolist()}, indent=2))
+
+    def _flush(self, idx: int, buf: list[dict]) -> None:
+        save_file({k: torch.stack([s[k] for s in buf]) for k in buf[0]},
+                  self.path / f"shard_{idx:04d}.safetensors")
 
     def __iter__(self):
-        mp = self._manifest_path()
-        if not mp.exists():
-            raise RuntimeError(f"no activation cache at {self.path}; run `uv run extract` first")
-        manifest = json.loads(mp.read_text())
-        if not manifest.get("complete"):
-            raise RuntimeError(f"activation cache at {self.path} is incomplete; re-run extract")
-        self._validate(manifest)
-
-        n_shards = (manifest["total_steps"] + manifest["shard_size"] - 1) // manifest["shard_size"]
-        for i in range(n_shards):
-            shard = load_file(self._shard_path(i))
-            for a, m in zip(shard["acts"].unbind(0), shard["attention_mask"].unbind(0)):
-                yield a.to(self.device), {"attention_mask": m.to(self.device)}
+        (self.path / "manifest.json").read_text()                          # crash loudly if cache is missing
+        for shard_path in sorted(self.path.glob("shard_*.safetensors")):
+            shard = load_file(shard_path)
+            for acts, ids, mask in zip(shard["acts"].unbind(0), shard["input_ids"].unbind(0), shard["attention_mask"].unbind(0)):
+                mask = mask.clone()
+                mask[:, 0] = 0                                              # attention-sink: pos 0 excluded from every consumer
+                yield acts.to(self.device), {"input_ids": ids.to(self.device), "attention_mask": mask.to(self.device)}

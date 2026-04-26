@@ -23,8 +23,9 @@ class Config:
         d_composites: int | None = None,    # Direct bottleneck dim (overrides bottleneck multiplier)
         hoyer: float = 0.0,                 # Weight on the activation Hoyer-density penalty
         layer: int | None = None,           # Layer to hook the model at
+        hook_target: str = "mlp",           # Sub-module of the layer to hook ("mlp" or "layer")
         kind: str = "undefined",            # The autoencoder kind (e.g., "vanilla", "ordered", etc.)
-        version: int = 0,                   # The autoencoder version
+        version: int = 2,                   # The autoencoder version (v2 is canonical; v0/v1 retired)
         tags: List[str] | None = None,      # Tags to identify the model
         tiles: int | None = None,           # Number of tiles for tensor products
         **kwargs                            # Absorbs any extra arguments
@@ -35,6 +36,7 @@ class Config:
         self.bottleneck = bottleneck
         self.hoyer = hoyer
         self.layer = layer
+        self.hook_target = hook_target
         self.kind = kind
         self.version = version
         self.tags = tags or []
@@ -75,12 +77,17 @@ class Autoencoder(nn.Module):
     def __init__(self, config: Config) -> None:
         super().__init__()
         self.config = config
-    
+        self.register_buffer("mu", torch.zeros(config.d_model))                  # activation centroid; populated from cache manifest at training time
+
+    def preprocess(self, x):
+        """Common pre-bilinear-map step. Single source of truth for `forward` and analysis tools."""
+        return x - self.mu
+
     def _like(self):
         return dict(device=next(self.parameters()).device, dtype=next(self.parameters()).dtype)
     
     @staticmethod
-    def from_config(kind, version=0, **kwargs):
+    def from_config(kind, version=2, **kwargs):
         return Autoencoder._subclasses[(kind, version)].from_config(**kwargs)
     
     def save(self, base: str, root: str = "_weights", push_to_hub: bool = False, delete_local: bool = False):
@@ -99,7 +106,7 @@ class Autoencoder(nn.Module):
             shutil.rmtree(folder)
 
     @staticmethod
-    def load(base: str, kind: str, layer: int, expansion: int, version: int = 0, hoyer: float = 0.0, bottleneck: int = 2, tags=[], hf=False):
+    def load(base: str, kind: str, layer: int, expansion: int, version: int = 2, hoyer: float = 0.0, bottleneck: int = 2, tags=[], hf=False):
         """Load an autoencoder from HuggingFace ``hf = True`` or local storage ``hf = False``."""
         base = base.lower().split('/')[-1]
         name = Config(kind=kind, version=version, layer=layer, expansion=expansion, bottleneck=bottleneck, hoyer=hoyer, tags=tags, d_model=0).name
@@ -120,9 +127,9 @@ class Autoencoder(nn.Module):
 
     @abstractmethod
     def loss_fn(self, x: Float[Tensor, "... acts"], mask: Float[Tensor, "..."], step: Tensor): pass
-    
+
     @abstractmethod
     def forward(self, x: Float[Tensor, "... acts"]): pass
-    
+
     @abstractmethod
     def network(self, mod='inp'): pass

@@ -22,8 +22,7 @@ def compute() -> dict:
 
 def _isosurface(X, Y, Z, value, **kwargs):
     return go.Isosurface(
-        x=X.flatten().numpy(), y=Y.flatten().numpy(), z=Z.flatten().numpy(),
-        value=value.flatten().numpy(),
+        x=X.flatten(), y=Y.flatten(), z=Z.flatten(), value=value.flatten(),
         caps=dict(x_show=True, y_show=True, z_show=True),
         **kwargs,
     )

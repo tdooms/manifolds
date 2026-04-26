@@ -19,7 +19,7 @@ def test_save_load_roundtrip(tmp_path, device, kind, version):
     ae.save("test-base", root=str(tmp_path), push_to_hub=False)
 
     folder = tmp_path / "test-base" / ae.config.name
-    cfg = Config(**json.load(open(folder / "config.json")))
+    cfg = Config(**json.loads((folder / "config.json").read_text()))
     rebuilt = Autoencoder._subclasses[(kind, version)](cfg).to(device)
     load_model(rebuilt, str(folder / "model.safetensors"), strict=False)
 

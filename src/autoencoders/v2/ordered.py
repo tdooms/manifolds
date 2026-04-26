@@ -27,13 +27,11 @@ class Ordered(Autoencoder, kind="ordered", version=2):
         self.counts = nn.Buffer(ints / config.d_features, persistent=False)
         self.htail = nn.Buffer(ints.reciprocal().cumsum(0).flip(0), persistent=False)
 
-        self.left = nn.Linear(config.d_model, config.d_features, bias=True)
-        self.right = nn.Linear(config.d_model, config.d_features, bias=True)
+        self.left = nn.Linear(config.d_model, config.d_features, bias=False)
+        self.right = nn.Linear(config.d_model, config.d_features, bias=False)
 
         torch.nn.init.orthogonal_(self.left.weight.data)
         torch.nn.init.orthogonal_(self.right.weight.data)
-        torch.nn.init.zeros_(self.left.bias.data)
-        torch.nn.init.zeros_(self.right.bias.data)
 
     @staticmethod
     def from_config(**kwargs):
@@ -47,21 +45,19 @@ class Ordered(Autoencoder, kind="ordered", version=2):
              & Tensor(torch.tensor([1, -1], **self._like()) / 4.0, inds=[f's:{mod}'], tags=['S'])
 
     def forward(self, x):
-        x = x * x.square().mean(dim=-1, keepdim=True).rsqrt()
+        x = self.preprocess(x)
         return self.left(x) * self.right(x)
 
     @torch.compile(fullgraph=True)
     def loss_fn(self, x, mask, scale):
-        f = self(x).flatten(0, -2)
-        density = (f.norm(p=1, dim=0) / f.norm(p=2, dim=0) - 1.0) / (f.size(0)**0.5 - 1.0)
-        reg = scale * self.config.hoyer * (density * self.htail).mean()
+        x = self.preprocess(x).flatten(0, -2)
+        f = self.left(x) * self.right(x)
 
-        l = torch.cat([self.left.bias[:, None], self.left.weight], dim=1)
-        r = torch.cat([self.right.bias[:, None], self.right.weight], dim=1)
-        recons = tiled_masked_product(f, l, r, self.tiles, self.inds)
-        cross = (f.square() * self.counts).sum(-1)
+        # Per-token cosine-sim distance over the cumulative-prefix reconstruction.
+        recon_sq = tiled_masked_product(f, self.left.weight, self.right.weight, self.tiles, self.inds)
+        cross    = (f.square() * self.counts).sum(-1)
+        target   = x.square().sum(-1).square()                                     # ‖xxᵀ‖² = ‖x‖⁴ per token
 
-        # MSE per element of the (d+1)² augmented matrix; equals SSE/||X||² in [0,1] under RMS-norm.
-        n = self.config.d_model + 1
-        error = ((recons - 2 * cross + n * n) * mask.flatten()).sum() / (n * n * mask.sum())
-        return error + reg, {"train/mse": error, "train/hoyer": density.mean()}
+        error = ((recon_sq - 2 * cross + target) / target.clamp_min(1e-6) * mask.flatten()).sum() / mask.sum()
+        dens  = (f.norm(p=1, dim=0) / f.norm(p=2, dim=0).clamp_min(1e-10) - 1.0) / (f.size(0)**0.5 - 1.0)
+        return error + scale * self.config.hoyer * (dens * self.htail).mean(), {"train/mse": error, "train/hoyer": dens.mean()}
