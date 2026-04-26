@@ -15,12 +15,7 @@ from omegaconf import DictConfig
 from torch.backends import opt_einsum
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from autoencoders.utils import BatchSampler, CachedSampler, Hooked, Input
-
-
-def _hook_module(model, layer: int, target: str):
-    block = model.model.layers[layer]
-    return {"layer": block, "mlp": block.mlp}[target]
+from autoencoders.utils import BatchSampler, CachedSampler, Hooked, hook_module
 
 
 @hydra.main(config_path="conf", config_name="train", version_base=None)
@@ -40,7 +35,7 @@ def main(cfg: DictConfig) -> None:
         batched=True,
     )
 
-    hooked = Hooked(model, module=Input(_hook_module(model, cfg.hook_layer, cfg.hook_target)))
+    hooked = Hooked(model, hook_module(model, cfg.hook_layer, cfg.hook_target))
     base = BatchSampler(hooked, dataset, batch_size=cfg.data.batch_size, n_ctx=cfg.data.sequence_length)
 
     sampler = CachedSampler(

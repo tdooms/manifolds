@@ -42,6 +42,29 @@ class Mixed(Autoencoder, kind="mixed", version=2):
         x = self.preprocess(x)
         return self.left(x) * self.right(x)
 
+    @torch.no_grad()
+    def canonicalize(self):
+        """Push per-feature L/R row norms into D's columns; pin sign so ⟨L̂_j, R̂_j⟩ ≥ 0.
+
+        Pure gauge transformation — preserves forward, loss, and form B_k. After this call
+        ‖L_j‖ = ‖R_j‖ = 1 for all j, and D's columns carry the canonical scale (= D̃ in the
+        analysis). Mutates the underlying ``down.original`` when the sparsifier has parametrised
+        ``down.weight``, so the next ``sparsifier.step()`` re-picks top-k by effective contribution.
+        """
+        sL = self.left.weight.norm(dim=1, keepdim=True).clamp_min(1e-30)
+        sR = self.right.weight.norm(dim=1, keepdim=True).clamp_min(1e-30)
+        self.left.weight.div_(sL)
+        self.right.weight.div_(sR)
+        s = (sL * sR).squeeze()
+        down_w = (self.down.parametrizations.weight.original
+                  if hasattr(self.down, "parametrizations") else self.down.weight)
+        down_w.mul_(s.to(down_w))
+
+        sign = (self.left.weight * self.right.weight).sum(-1).sign()
+        sign[sign == 0] = 1                                                        # untouched if exactly orthogonal
+        self.right.weight.mul_(sign.unsqueeze(-1))
+        down_w.mul_(sign.to(down_w))
+
     @torch.compile(fullgraph=True)
     def loss_fn(self, x, mask, scale):
         x = self.preprocess(x).flatten(0, -2)

@@ -18,7 +18,7 @@ from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from autoencoders import Autoencoder
-from autoencoders.utils import BatchSampler, CachedSampler, Hooked, Input, Sparsifier, hook_module
+from autoencoders.utils import BatchSampler, CachedSampler, Hooked, Sparsifier, hook_module, topk_mask
 
 
 @hydra.main(config_path="conf", config_name="train", version_base=None)
@@ -43,16 +43,25 @@ def main(cfg: DictConfig) -> None:
     muon = Muon(list(autoencoder.parameters()), lr=cfg.muon_lr, weight_decay=0)
     scheduler = LinearLR(muon, start_factor=1.0, end_factor=0.0, total_iters=cfg.steps)
 
+    # Top-k by gauge-invariant effective contribution |D[k, j]| · ‖L_j‖·‖R_j‖, not raw |D|.
+    # Avoids keeping phantom features (nonzero D, tiny L/R magnitude → no real contribution).
+    def importance_mask_fn(w, k):
+        with torch.no_grad():
+            s = (autoencoder.left.weight.norm(dim=1) * autoencoder.right.weight.norm(dim=1)).to(w.dtype)
+        importance = w.abs() * s[None, :]
+        return (importance >= importance.flatten().topk(k).values[-1]).to(w.dtype)
+
     sparsifier = Sparsifier(
         [autoencoder.down] if hasattr(autoencoder, "down") else [],
         nnz=cfg.sparsifier.nnz,
         total_steps=cfg.steps,
+        mask_fn=importance_mask_fn if hasattr(autoencoder, "down") else topk_mask,
         warmup=cfg.sparsifier.warmup,
         finetune=cfg.sparsifier.finetune,
         power=cfg.sparsifier.power,
     )
 
-    hooked = Hooked(model, module=Input(hook_module(model, cfg.hook_layer, cfg.hook_target)))
+    hooked = Hooked(model, hook_module(model, cfg.hook_layer, cfg.hook_target))
     sampler = BatchSampler(hooked, dataset, batch_size=cfg.data.batch_size, n_ctx=cfg.data.sequence_length)
     if cfg.activations is not None:
         sampler = CachedSampler(
