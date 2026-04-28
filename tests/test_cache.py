@@ -96,11 +96,24 @@ def test_iter_without_cache_raises(tmp_path):
         list(Cache(tmp_path, batch_size=2))
 
 
-def test_build_skips_when_manifest_exists(tmp_path):
-    class Exploding:
-        def __iter__(self): raise AssertionError("source must not be iterated")
+def test_rerun_appends_to_existing_cache(tmp_path):
+    """A second ``write`` adds new shards and updates the manifest cumulatively."""
+    class Shifted(FakeSource):
+        def __iter__(self):
+            for i in range(self.n_steps):
+                yield (torch.full((self.batch, self.dim), float(100 + i)),
+                       torch.full((self.batch,), 100 + i, dtype=torch.int64),
+                       torch.arange(self.batch, dtype=torch.int64))
+
     CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(FakeSource(4), steps=4)
-    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(Exploding(), steps=4)
+    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(Shifted(4), steps=4)
+
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    assert manifest["total_steps"] == 8
+    assert manifest["total_tokens"] == 32                                   # 4+4 steps × batch=4 × 2 runs
+
+    seen = {sid for sid, _ in _read_provenance(tmp_path)}
+    assert seen == set(range(4)) | set(range(100, 104))                     # both passes present
 
 
 def test_validates_manifest_fields(tmp_path):

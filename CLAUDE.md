@@ -81,7 +81,7 @@ Be a brilliant, slightly autistic colleague — the kind that pierces straight t
 ### Library Preferences
 
 - **Polars** over Pandas (immutable, expressive, fast)
-- **PyTorch** over NumPy (convert to numpy only at API boundaries)
+- **PyTorch** over NumPy. Don't `import numpy`; torch + polars cover the legitimate uses (`torch.unique`, polars Series from tensors, etc.)
 - **Plotly** over Matplotlib (prefer `px` express; use `go` only when necessary)
 - **loguru** over stdlib `logging`
 - **uv** over pip, **ruff** over flake8/black

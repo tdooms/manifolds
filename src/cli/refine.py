@@ -93,7 +93,9 @@ def file_hash(path: Path) -> str:
 
 
 def tests_pass() -> bool:
-    r = subprocess.run(["uv", "run", "pytest", "-q", "--no-header", "-x"],
+    # Scope to tests/ — the project's `workspace/transient/test_*.py` are scratch
+    # scripts that crash on pytest's argv handling.
+    r = subprocess.run(["uv", "run", "pytest", "tests/", "-q", "--no-header", "-x"],
                        capture_output=True, text=True, cwd=REPO)
     return r.returncode == 0
 

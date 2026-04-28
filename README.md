@@ -6,11 +6,13 @@ Official repository for [finding manifolds with bilinear autoencoders](https://o
 
 ```bash
 uv sync --extra dev
-uv run extract                                   # base model → activation cache
-uv run train  autoencoder.kind=mixed             # cache → AE weights
-uv run render autoencoder.kind=mixed             # cache + AE → per-composite manifold data
-cd frontend && npm install && npm run dev        # dashboard at http://localhost:4321
+uv run extract                                                                 # base model → activation cache
+uv run train activations=_activations/qwen3.5-0.8b-l18-mlp autoencoder.kind=mixed   # cache → AE weights
+uv run render autoencoder.kind=mixed                                           # cache + AE → per-composite manifold data
+cd frontend && npm install && npm run dev                                      # dashboard at http://localhost:4321
 ```
+
+`uv run train` without `activations=` runs in **live mode**: activations stream from the base model on-the-fly via `LiveCache`, no disk usage, ~1.5× wall-time per step. Useful for layer sweeps where caching every layer would be wasteful.
 
 A trained AE loads with:
 
@@ -31,17 +33,22 @@ train    ─►  _weights/<base>/<config.name>/        (config.json + model.safe
 render   ─►  artifacts/manifolds/<base>/<config.name>/   (per-composite feather + json)
 ```
 
-Five `uv run` entrypoints. All Hydra-driven from a single config tree at [src/cli/conf/train.yaml](src/cli/conf/train.yaml); paths are derived, never typed by hand.
+Five `uv run` entrypoints. Hydra-driven; `train.yaml` is the shared config, `extract.yaml` inherits and adds the harvest-only `append` flag.
 
-| Command | Reads | Writes |
-|---|---|---|
-| `uv run extract` | streamed HF dataset | `_activations/...` |
-| `uv run train`   | `_activations/...`  | `_weights/...`     |
-| `uv run render`  | `_activations/...` + `_weights/...` | `artifacts/manifolds/...` |
-| `uv run plot`    | `src/figures/`      | `artifacts/figures/` |
-| `uv run refine`  | (any source file)   | `artifacts/review/<file>.json` (iterative claude-subagent code-taste loop) |
+| Command | Reads | Writes | Config |
+| --- | --- | --- | --- |
+| `uv run extract` | streamed HF dataset | `_activations/...` | [`extract.yaml`](src/cli/conf/extract.yaml) |
+| `uv run train` | `_activations/...` (cache) **or** base model (live) | `_weights/...` | [`train.yaml`](src/cli/conf/train.yaml) |
+| `uv run render` | `_activations/...` + `_weights/...` | `artifacts/manifolds/...` | (uses `train.yaml`) |
+| `uv run plot` | `src/figures/` | `artifacts/figures/` | — |
+| `uv run refine` | (any source file) | `artifacts/review/<file>.json` (iterative claude-subagent code-taste loop) | — |
 
-A fresh clone with no data needs only `uv sync --extra dev` + the four pipeline commands to reproduce every artefact end-to-end.
+Both `extract` and `train` are **fail-fast** about state:
+
+- `extract` refuses to write into a directory that already has a `manifest.json`. Pass `append=true` to extend.
+- `train activations=<path>` validates the cache's manifest against `model_name`, `hook_layer`, `hook_target`, `data.name`, `data.subset`, `data.sequence_length` — any mismatch crashes immediately. `train` without `activations=` enters live mode (no validation needed; the live source IS the source of truth).
+
+A fresh clone with no data needs only `uv sync --extra dev` + the four pipeline commands to reproduce every artefact end-to-end. Live mode reduces this to three commands (`extract` skipped).
 
 ## Cache layout
 
@@ -93,6 +100,80 @@ Static site under [frontend/](frontend/) — Astro + Svelte + Tailwind / DaisyUI
 ```bash
 cd frontend && npm install && npm run dev          # http://localhost:4321
 node test/test_feather.mjs                         # data-contract test
+```
+
+## Paper experiments
+
+All on `kind=mixed` (production) at Qwen3.5-0.8B layer 18 unless overridden. Each run targets ~15 min at `steps=1024, batch_size=64` (so a 6-run sweep is ~1.5 hr).
+
+**Hoyer sweep** — replaces paper Figure 6 / 7 mixed columns:
+
+```bash
+uv run train --multirun \
+  activations=_activations/qwen3.5-0.8b-l18-mlp \
+  autoencoder.kind=mixed autoencoder.expansion=16 autoencoder.bottleneck=8 \
+  autoencoder.hoyer=0,0.03,0.1,0.3,1,3 \
+  sparsifier.nnz=0.001 steps=1024 'autoencoder.tags=[hsweep]' project=bae
+```
+
+**Architecture sweep** — bottleneck × expansion. x32/b8 OOMs on a 16 GB 4080, so vary the two dimensions separately. The two arms get distinct tags so the shared `(x=16, b=8)` cell doesn't trigger the no-overwrite assert:
+
+```bash
+# Vary expansion at b=8 — saves to ...-esweep
+uv run train --multirun \
+  activations=_activations/qwen3.5-0.8b-l18-mlp \
+  autoencoder.kind=mixed autoencoder.bottleneck=8 \
+  autoencoder.expansion=8,16,24 \
+  autoencoder.hoyer=0.3 sparsifier.nnz=0.001 steps=1024 \
+  'autoencoder.tags=[esweep]' project=bae
+
+# Vary bottleneck at x=16 — saves to ...-bsweep
+uv run train --multirun \
+  activations=_activations/qwen3.5-0.8b-l18-mlp \
+  autoencoder.kind=mixed autoencoder.expansion=16 \
+  autoencoder.bottleneck=2,4,8,16 \
+  autoencoder.hoyer=0.3 sparsifier.nnz=0.001 steps=1024 \
+  'autoencoder.tags=[bsweep]' project=bae
+```
+
+**Layer sweep** — live mode, no disk caches (caching every layer at the same `1024 × 64 × 256` budget would be 24 × ~32 GB ≈ 768 GB; live mode trades that disk for an extra LLM forward per training step):
+
+```bash
+uv run train --multirun \
+  hook_layer=2,6,10,14,18,22 \
+  autoencoder.kind=mixed autoencoder.expansion=16 autoencoder.bottleneck=8 \
+  autoencoder.hoyer=0.3 sparsifier.nnz=0.001 steps=1024 \
+  'autoencoder.tags=[lsweep]' project=bae
+```
+
+No `activations=` → live mode. ~22 min × 6 layers ≈ 2.2 hr (LLM forward adds ~50% per step).
+
+**Seed sweep** — same hparams, different seeds, to measure cross-run reconstruction similarity (matches paper §4.3 Frobenius-similarity story for `mixed`). Distinct `tags=[s{N}]` per run prevents save-folder collision (`Config.name` doesn't include `seed`):
+
+```bash
+uv run train --multirun \
+  activations=_activations/qwen3.5-0.8b-l18-mlp \
+  autoencoder.kind=mixed autoencoder.expansion=16 autoencoder.bottleneck=8 \
+  autoencoder.hoyer=0.3 sparsifier.nnz=0.001 steps=1024 \
+  seed=0,1,2 'autoencoder.tags=[s${seed}]' project=bae
+```
+
+3 × ~15 min ≈ 45 min. Saves to `mixed-v2-l18-x16-b8-h3e-1-s0`, `…-s1`, `…-s2`.
+
+## Privileged weights
+
+`_weights/<base>/<config-name>/` is the canonical save path — re-running the same config will overwrite it (now blocked by an assert in `train.py` to prevent accidental loss). Checkpoints worth preserving across re-runs are copied under `_weights/<base>/production/` as an immutable archive. `Autoencoder.load(...)` keeps working because the canonical path is left in place; `production/` is the "don't lose this" snapshot.
+
+Currently archived:
+
+| Path | Run | MSE | Notes |
+| --- | --- | --- | --- |
+| `_weights/qwen3.5-0.8b/production/mixed-v2-l18-x16-b8-h3e-1/` | 8192 steps × batch=64, hoyer=0.3, nnz=0.001 | 0.352 | Long-form replacement for the 1024-step `verify` checkpoint (MSE 0.408). Reference baseline for tonight's sweeps. |
+
+To promote a checkpoint:
+
+```bash
+cp -r _weights/<base>/<config-name> _weights/<base>/production/
 ```
 
 ## Conventions

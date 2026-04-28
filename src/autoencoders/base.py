@@ -24,7 +24,8 @@ class Config:
         kind: str,                          # AE kind ("mixed", "vanilla", ...)
         expansion: int = 4,                 # d_features = d_model · expansion
         bottleneck: int = 2,                # d_composites = d_model · bottleneck (Mixed/Combined only)
-        hoyer: float = 0.0,                 # Hoyer regulariser weight
+        hoyer: float = 0.0,                 # activation-Hoyer regulariser weight
+        hoyer_w: float = 0.0,               # weight-Hoyer regulariser weight (mixed-weighted only)
         hook_target: str = "mlp",           # "mlp" (post-attn residual) or "layer" (pre-block)
         version: int = 2,                   # canonical = 2
         tags: tuple[str, ...] = (),         # extra suffixes on the saved-model name
@@ -37,6 +38,7 @@ class Config:
         self.expansion = expansion
         self.bottleneck = bottleneck
         self.hoyer = hoyer
+        self.hoyer_w = hoyer_w
         self.hook_target = hook_target
         self.version = version
         self.tags = tuple(tags)
@@ -53,14 +55,18 @@ class Config:
 
     @property
     def name(self):
-        """Canonical save-folder name. Hoyer uses ``:g`` so sweep values don't collide."""
+        """Canonical save-folder name. Hoyer in 1-sig-fig scientific (``0.3 → h3e-1``)."""
+        def _h(prefix: str, x: float) -> str:
+            return f"{prefix}0" if x == 0 else (
+                f"{prefix}{x:.0e}".replace("e-0", "e-").replace("e+0", "e").replace("e+", "e")
+            )
         version = [f"v{self.version}"] if self.version > 0 else []
-        bottleneck = [f"b{self.bottleneck}"] if self.kind in ("mixed", "combined") else []
+        bottleneck = [f"b{self.bottleneck}"] if self.kind in ("mixed", "mixed-weighted", "combined") else []
         topk = [f"k{self.k}"] if self.kind == "topk" else []
-        hoyer = f"h{self.hoyer:g}".replace(".", "p")                        # 0.001 → "h0p001"
+        hoyer_w = [_h("hw", self.hoyer_w)] if self.kind == "mixed-weighted" else []
         return "-".join([
             self.kind, *version,
-            f"l{self.layer:02d}", f"x{self.expansion}", *bottleneck, *topk, hoyer,
+            f"l{self.layer:02d}", f"x{self.expansion}", *bottleneck, *topk, _h("h", self.hoyer), *hoyer_w,
             *self.tags,
         ])
 

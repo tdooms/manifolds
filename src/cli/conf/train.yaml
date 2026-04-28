@@ -5,6 +5,12 @@ model_name: Qwen/Qwen3.5-0.8B
 hook_layer: 18
 hook_target: mlp          # 'layer' (residual stream input) or 'mlp' (mlp input)
 
+# Path to a pre-extracted disk cache. null = live mode: stream activations from the base
+# model on-the-fly via LiveCache (slower per step, no disk usage — use for layer sweeps).
+# When set, the cache's manifest must match model_name / hook_layer / hook_target /
+# data.sequence_length / data.batch_size / seed / data.name / data.subset, or train aborts.
+activations: null
+
 autoencoder:
   kind: vanilla
   version: 2
@@ -18,7 +24,7 @@ data:
   name: HuggingFaceFW/fineweb-edu
   subset: sample-10BT
   sequence_length: 256
-  batch_size: 32
+  batch_size: 64           # tokens-per-LLM-batch; for cache mode this is independent of the cache's own batch_size
 
 steps: 1024
 warmup_steps: 256
@@ -27,7 +33,8 @@ seed: 0                   # streaming dataset shuffle + cache shuffle buffer
 
 sparsifier:
   nnz: 1.0                # fraction of D weights kept (final target after warmup); 1.0 = off
-  warmup: 0.9             # anneal during first <warmup> fraction; freeze for the remainder
+  warmup: 0.5             # anneal mask over the first <warmup> fraction of training
+  finetune: 0.2           # freeze mask in the last <finetune> fraction of training
 
 project: null             # wandb project; null disables wandb logging
 push_to_hub: false

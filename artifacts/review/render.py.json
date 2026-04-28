@@ -1,0 +1,28 @@
+[
+  {
+    "cycle": 0,
+    "ts": "2026-04-28T21:10:12.022687+00:00",
+    "phase": "revert",
+    "rate": {
+      "score": 8,
+      "praise": "Tight research script \u2014 representation-first, no defensive noise, decorators used correctly, comprehensions over loops, and comments earn their place.",
+      "cuts": [
+        {
+          "location": "line 54",
+          "issue": "`composite_ids = alive.tolist()` is a redundant intermediate; `alive` is already a flat tensor and `.tolist()` is called again inside the limit branch anyway.",
+          "fix": "Drop the early `.tolist()` \u2014 keep `alive` as a tensor through the limit branch, then do one `.tolist()` at the end: `composite_ids = (alive[idx] if limit < len(alive) else alive).tolist()`"
+        },
+        {
+          "location": "lines 80\u201387 (neighbours loop)",
+          "issue": "Read-parse-mutate-write JSON in a loop \u2014 `json.loads(path.read_text())` followed immediately by `path.write_text(json.dumps(...))` is noise; `m.dump` already owns that file's structure, so attaching neighbours there (or returning them so `index.json` carries them) would eliminate this loop entirely.",
+          "fix": "Pass `nbr_idx`/`nbr_cos` into `m.dump` or a thin `attach_neighbours(out, composite_ids, nbr_idx, nbr_cos)` so the JSON is written once."
+        },
+        {
+          "location": "lines 110\u2013114 (index.json dict comprehensions)",
+          "issue": "Five parallel `{int(cid): val[i] for i, cid in enumerate(composite_ids)}` comprehensions iterate the same list five times \u2014 pattern duplication the reader must manually verify is consistent.",
+          "fix": "Build one `zip`-pass: `rows = list(zip(composite_ids, density, eff_ranks, umap2, pca2))` then single comprehensions, or factor into `dict(zip(cids, vals))` pairs."
+        }
+      ]
+    }
+  }
+]

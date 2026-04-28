@@ -38,9 +38,11 @@ class MixedWeighted(Mixed, kind="mixed-weighted", version=2):
         error = ((recon_sq - 2 * cross + target) / target.clamp_min(1e-6)).mean()
 
         d_h = density(h + self.offset, dim=0)
-        d_w = density(self.down.weight, dim=1)                              # raw D — regulariser drives sparsity
+        d_w = density(self.down.weight.flatten())                           # flat Hoyer over all D — global, not per-row
         nnz = (self.down.weight.abs() >= self.down.weight.abs().amax(dim=-1, keepdim=True) * PRUNE_TAU).float().mean()
-        return error + scale * self.config.hoyer * (d_h.pow(HOYER_POWER).mean() + d_w.mean()), \
+        reg = (scale * self.config.hoyer * d_h.pow(HOYER_POWER).mean()
+               + scale * self.config.hoyer_w * d_w.mean())
+        return error + reg, \
                {"train/mse": error, "train/hoyer": d_h.mean(), "train/hoyer_w": d_w.mean(), "train/nnz": nnz}
 
     @torch.no_grad()

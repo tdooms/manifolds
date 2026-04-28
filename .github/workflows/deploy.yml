@@ -31,12 +31,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
-      - name: Stage committed data into public/
+      - name: Stage committed data into static/
         run: |
-          rm -rf public/data
-          cp -r site-data public/data
+          rm -rf static/data
+          cp -r site-data static/data
 
       - run: npm install
       - run: npm run build
