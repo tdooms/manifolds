@@ -5,11 +5,10 @@ training-loop call. Tests run on v2 instances since the method itself is shared.
 """
 import pytest
 import torch
-from torch import nn
+from einops import einsum
 
 from autoencoders import Autoencoder
 from autoencoders.utils import Sparsifier
-from einops import einsum
 
 
 def _ae(kind, d_model=16, expansion=4, bottleneck=2):
@@ -86,7 +85,7 @@ def test_sign_pinned(kind):
     assert (cos >= -1e-9).all()
 
 
-def test_sparsifier_picks_by_canonical_D():
+def test_sparsifier_picks_by_canonical_d():
     """With sparsifier active, after canonicalize the next mask is top-k on |D̃|, not |D|.
 
     Construct an AE where some D entries are large but their s_j is tiny — those phantom
@@ -97,21 +96,22 @@ def test_sparsifier_picks_by_canonical_D():
     # Inject the phantom pattern: shrink half the L and R rows by 100×.
     with torch.no_grad():
         idx = torch.arange(ae.config.d_features) % 2 == 0
-        ae.left.weight[idx]  *= 0.01
+        ae.left.weight[idx] *= 0.01
         ae.right.weight[idx] *= 0.01
 
     sp = Sparsifier([ae.down], nnz=0.5, total_steps=4, warmup=0.0, finetune=0.0)
-    sp.step()                                                                  # mask reflects |D| (phantoms can win)
-    mask_pre = ae.down.parametrizations.weight.original.detach().clone()
+    # mask reflects |D| (phantoms can win)
+    sp.step()
     mask_pre_active = sp.items[0][1].clone()
 
     ae.canonicalize()
-    sp.step()                                                                  # mask now reflects |D̃| (= |D|·s_j)
+    # mask now reflects |D̃| (= |D|·s_j)
+    sp.step()
     mask_post_active = sp.items[0][1].clone()
 
     # Mask shape: (d_composites, d_features). We expect the post-canonicalise mask to
     # prefer the *non-phantom* feature columns (odd-indexed j here).
-    pre_phantom_keep  = mask_pre_active[:, idx].float().mean()
+    pre_phantom_keep = mask_pre_active[:, idx].float().mean()
     post_phantom_keep = mask_post_active[:, idx].float().mean()
     assert post_phantom_keep < pre_phantom_keep, (
         f"phantom features should be pruned more after canonicalize; "

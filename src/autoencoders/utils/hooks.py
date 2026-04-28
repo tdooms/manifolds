@@ -5,7 +5,7 @@ def hook_module(model, layer: int, target: str = "mlp"):
     - ``"layer"``: input to ``layer`` itself (raw pre-block residual stream).
 
     Defaults to ``"mlp"`` — matches the canonical training config and the manifest
-    written by ``CachedSampler``. Hooking the wrong sub-module feeds the AE a
+    written by ``Cache``. Hooking the wrong sub-module feeds the AE a
     different signal than it was trained on; the AE only centers (``x − μ``), so
     a per-channel mismatch in scale is not absorbed by preprocessing.
     """
@@ -14,18 +14,20 @@ def hook_module(model, layer: int, target: str = "mlp"):
 
 
 class Hooked:
-    """Captures the input activations of ``module`` while running ``model(...)``."""
+    """Captures input activations of ``module`` while running ``model(...)``.
+
+    The forward hook is registered once at construction and stays live for the
+    object's lifetime — calling ``hooked(...)`` runs the model and returns the
+    most recently captured activations.
+    """
     def __init__(self, model, module):
         self.device = model.device
-        self.dtype = model.dtype
         self.model = model
-        self.module = module
-
-    def __call__(self, *args, output=False, **kwargs):
-        handle = self.module.register_forward_hook(
+        self.activations = None
+        module.register_forward_hook(
             lambda _mod, inputs, _out: setattr(self, "activations", inputs[0])
         )
-        result = self.model(*args, **kwargs)
-        handle.remove()
-        acts, self.activations = self.activations, None
-        return (result, acts) if output else acts
+
+    def __call__(self, *args, **kwargs):
+        self.model(*args, **kwargs)
+        return self.activations

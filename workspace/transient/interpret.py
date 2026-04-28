@@ -11,7 +11,7 @@ import torch
 from transformers import AutoTokenizer
 
 from autoencoders import Autoencoder
-from autoencoders.utils.cache import CachedSampler
+from autoencoders.utils.cache import Cache
 
 K = int(sys.argv[1]) if len(sys.argv) > 1 else 2450
 TOPK_COMPOSITE = 30                                                         # tokens to show for composite
@@ -25,7 +25,7 @@ W              = 12                                                         # co
 torch.set_grad_enabled(False)
 ae = Autoencoder.load("Qwen/Qwen3-0.6B-Base", "mixed", layer=18, expansion=16, bottleneck=4, hoyer=0.1).cuda().float()
 D, L, R = ae.down.weight.float(), ae.left.weight.float(), ae.right.weight.float()
-sampler = CachedSampler.open("_activations/qwen3-0.6b-l18-mlp", layer=18, hook_target="mlp")
+sampler = Cache("_activations/qwen3-0.6b-l18-mlp", layer=18, hook_target="mlp")
 tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen3-0.6B-Base")
 
 ind = D[K].abs().argsort(descending=True)[:int((D[K].abs() > 1e-10).sum())]

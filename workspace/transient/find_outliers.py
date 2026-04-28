@@ -7,7 +7,7 @@ from einops import einsum, repeat
 from transformers import AutoTokenizer
 
 from autoencoders import Autoencoder
-from autoencoders.utils.cache import CachedSampler
+from autoencoders.utils.cache import Cache
 
 COMPOSITE = 65
 TOPK = 50
@@ -26,7 +26,7 @@ print(f"composite {COMPOSITE}: nnz={len(inds)}, ‖B‖_F={form.norm().item():.3
       f"D[{COMPOSITE}, top]={D[COMPOSITE, inds[:5]].tolist()}")
 
 tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen3-0.6B-Base")
-sampler = CachedSampler.open("_activations/qwen3-0.6b-l18-mlp", layer=18, hook_target="mlp", device="cuda")
+sampler = Cache("_activations/qwen3-0.6b-l18-mlp", layer=18, hook_target="mlp")
 
 vals, ids, pos, seq_idx, all_seqs = [], [], [], [], []
 seq_offset = 0

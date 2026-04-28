@@ -17,7 +17,7 @@ import torch
 from einops import einsum
 
 from autoencoders import Autoencoder
-from autoencoders.utils import CachedSampler
+from autoencoders.utils import Cache
 
 K = int(sys.argv[1]) if len(sys.argv) > 1 else 3737
 N_BATCHES = 32
@@ -25,8 +25,8 @@ N_BATCHES = 32
 torch.set_grad_enabled(False)
 ae = Autoencoder.load("Qwen/Qwen3-0.6B-Base", "mixed", layer=18,
                      expansion=12, bottleneck=4, hoyer=0.3).cuda().float()
-sampler = CachedSampler.open("_activations/qwen3-0.6b-l18-mlp",
-                             layer=ae.config.layer, hook_target=ae.config.hook_target)
+sampler = Cache("_activations/qwen3-0.6b-l18-mlp",
+                     layer=ae.config.layer, hook_target=ae.config.hook_target)
 D = ae.down.weight.float().cuda()
 L = ae.left.weight.float().cuda()
 R = ae.right.weight.float().cuda()

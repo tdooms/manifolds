@@ -15,6 +15,10 @@ import torch
 from torch import nn
 from torch.nn.utils import parametrize
 
+# Polynomial decay exponent for `keep_frac = nnz + (1-nnz)*(1-t)^POWER`. Higher = drops weights
+# faster mid-warmup, gentler landing as t → 1 (smaller |slope| near the target).
+POWER = 3.0
+
 
 def topk_mask(w, k):
     """Binary top-k indicator on |w|."""
@@ -33,10 +37,9 @@ class _Mask(nn.Module):
 
 class Sparsifier:
     def __init__(self, linears, nnz, total_steps,
-                 mask_fn=topk_mask, warmup=0.2, finetune=0.2, power=2.0):
+                 mask_fn=topk_mask, warmup=0.2, finetune=0.2):
         self.mask_fn = mask_fn
         self.target_nnz = nnz
-        self.power = power
         self.warmup_end = int(warmup * total_steps)
         self.finetune_start = int((1 - finetune) * total_steps)
         self._step = 0
@@ -59,7 +62,7 @@ class Sparsifier:
         if self._step >= self.finetune_start:
             return
         t = min(1.0, self._step / max(1, self.warmup_end))
-        keep_frac = self.target_nnz + (1 - self.target_nnz) * (1 - t) ** self.power
+        keep_frac = self.target_nnz + (1 - self.target_nnz) * (1 - t) ** POWER
         for _, mask, w in self.items:
             k = round(w.numel() * keep_frac)
             mask.copy_(self.mask_fn(w, k))

@@ -34,7 +34,7 @@ def embed(
     Returns:
         (n, d_ambient) tensor of embedded points
     """
-    n, d = points.shape
+    d = points.shape[-1]
     assert d_ambient >= d, f"d_ambient ({d_ambient}) must be >= intrinsic dim ({d})"
 
     Q = random_orthogonal_matrix(d_ambient, d, device=points.device, dtype=points.dtype)

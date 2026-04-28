@@ -1,77 +1,58 @@
-"""3D bilinear-form scatter on cached activations + four diagnostic side panels.
+"""3D bilinear-form scatter on cached activations.
 
-Compute is one streaming pass; render samples then builds plotly. ``forms`` is ``(m, d, d)``
-symmetric; ``features`` is a list of ``m`` dicts with keys ``weights, left, right, indices``.
-No singleton wrapping in the class — caller passes exact shapes.
+Compute is one streaming pass over a ``Cache``. ``forms`` is ``(m, d, d)`` symmetric.
+The composite is the unit of analysis; per-feature views were dropped — the eigenvalue
+spectrum already captures the bilinear-form structure.
 
-Stored fields (all on ``sampler.device`` until plot time):
+Stored fields (all on the AE's device until plot/dump time):
     feats        (n, m, 3)             top-3-by-|λ| eigvec projections per token
-    intensity    (n, m)                xᵀ|B|x ≥ 0 per token — the colour signal (no cancellation
-                                       since |B| = V diag(|λ|) Vᵀ has the same eigvecs as B but |λ|)
-    ids          (n,)                  firing token id
+    intensity    (n, m)                xᵀ|B|x ≥ 0 per token — colour signal (|B| = V diag(|λ|) Vᵀ
+                                       so xᵀ|B|x is non-negative regardless of B's sign structure)
     row, col     (n,), (n,)            (row, col) into ``sequences`` for hover-context lookup
     sequences    (n_seq, t)            raw input_ids
-    bases        (m, d, 3)             the 3D basis: top-3-|λ| eigvecs of each form
-    eigvals      (m, d)                full spectrum (for the spectrum panel)
-    top_eigvals  (m, 3)                the eigenvalues at the basis directions (cancellation panel)
-    densities    list[(n_features,)]   per-composite Hoyer density of constituent features
+    eigvals      (m, d)                full spectrum
 """
-from collections import Counter
+import json
+import pathlib
 
-import plotly.graph_objects as go
+import polars as pl
 import torch
 from einops import einsum, repeat
-from plotly.subplots import make_subplots
 from tqdm import tqdm
 
 
 class Manifold:
-    def __init__(self, autoencoder, sampler, forms, features, *, steps=16):
-        device = sampler.device
+    def __init__(self, autoencoder, cache, forms, *, steps=16):
+        device = next(autoencoder.parameters()).device
         forms = forms.float().to(device)
 
         # |B| = V diag(|λ|) Vᵀ is the PSD form for non-cancelling colour: xᵀ|B|x ≥ 0 always.
         eigvals, eigvecs = torch.linalg.eigh(forms)
         top3 = eigvals.abs().topk(3, dim=-1).indices
         bases = eigvecs.take_along_dim(top3.unsqueeze(1), dim=2)
-        top_eigvals = eigvals.take_along_dim(top3, dim=1)
         forms_intensity = einsum(eigvecs, eigvals.abs(), eigvecs, "m a w, m w, m b w -> m a b")
 
-        lefts = [f["left"].to(device).float() for f in features]
-        rights = [f["right"].to(device).float() for f in features]
-        sum_abs = [torch.zeros(left.size(0), device=device) for left in lefts]
-        sum_sq = [torch.zeros(left.size(0), device=device) for left in lefts]
-
-        feats, intensity, ids, row, col, sequences = [], [], [], [], [], []
+        feats, intensity, row, col, sequences = [], [], [], [], []
         offset = 0
-        for _, (acts, batch) in tqdm(zip(range(steps), sampler), total=steps):
+        for _, (acts, batch) in tqdm(zip(range(steps), cache), total=steps):
+            acts = acts.to(device, non_blocking=True)
+            batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
             b, t, _ = acts.shape
             mask = batch["attention_mask"].bool()
             x = autoencoder.preprocess(acts.float())
 
             feats.append(einsum(x, bases, "b t a, m a k -> b t m k")[mask])
             intensity.append(einsum(x, forms_intensity, x, "b t a, m a c, b t c -> b t m")[mask])
-            ids.append(batch["input_ids"][mask])
             col.append(repeat(torch.arange(t, device=device), "t -> b t", b=b)[mask])
             row.append((repeat(torch.arange(b, device=device), "b -> b t", t=t) + offset)[mask])
             sequences.append(batch["input_ids"])
             offset += b
 
-            for i, (left, right) in enumerate(zip(lefts, rights)):
-                f = ((x @ left.T) * (x @ right.T))[mask]
-                sum_abs[i] += f.abs().sum(0)
-                sum_sq[i] += f.square().sum(0)
-
-        self.features = features
-        self.bases = bases
-        self.top_eigvals = top_eigvals
         self.eigvals = eigvals.float()
-        self.feats, self.intensity, self.ids, self.row, self.col = (
-            torch.cat(s) for s in (feats, intensity, ids, row, col)
+        self.feats, self.intensity, self.row, self.col = (
+            torch.cat(s) for s in (feats, intensity, row, col)
         )
         self.sequences = torch.cat(sequences, dim=0)
-        denom = self.intensity.size(0)**0.5 - 1.0
-        self.densities = [(a / b.sqrt().clamp_min(1e-10) - 1.0) / denom for a, b in zip(sum_abs, sum_sq)]
 
     def _sample(self, idx, k):
         """Importance-sample tokens by 3D-norm⁴ (mean-shifted to keep near-origin coverage)."""
@@ -81,99 +62,29 @@ class Manifold:
                                    min(k, norms.numel()), replacement=False)
         return sample, feats[sample]
 
-    def _hover(self, sample, tokenizer, window):
-        """Token + ±window-context strings for each sampled position. Tokenizer-bound, returns Python lists."""
-        cols = (self.col[sample, None] + torch.arange(-window, window + 1, device=self.col.device)
-                ).clamp(0, self.sequences.size(1) - 1)
-        rows = self.row[sample, None].expand_as(cols)
-        flat = tokenizer.convert_ids_to_tokens(self.sequences[rows, cols].cpu().flatten().tolist())
-        windows = [flat[i * (2 * window + 1):(i + 1) * (2 * window + 1)] for i in range(len(sample))]
-        contexts = ["".join([*w[:window], f"<b>{w[window]}</b>", *w[window + 1:]])
-                          .replace("Ġ", " ").replace("Ċ", " ⏎ ") for w in windows]
-        tokens = [w[window].replace("Ġ", " ") for w in windows]
-        return tokens, contexts
+    def dump(self, directory, tokenizer, composite_ids, *, k=16384):
+        """Write one ``composite_NNNNN.feather`` (5 cols: x, y, z, intensity, token) + ``.json`` per composite.
 
-    def _arrows(self, idx, n_arrows):
-        """Top-|D[k,j]| feature axes (l_j+r_j)/‖·‖ projected onto the basis, signed by sign(D[k,j])."""
-        feat = self.features[idx]
-        order = feat["weights"].abs().argsort(descending=True)[:n_arrows]
-        weights = feat["weights"][order]
-        axis = torch.nn.functional.normalize(feat["left"][order].float() + feat["right"][order].float(), dim=-1)
-        arrows = einsum(axis, self.bases[idx], "n a, a k -> n k") * weights.sign()[:, None]
-        nan = torch.full_like(arrows, float("nan"))
-        segs = torch.stack([torch.zeros_like(arrows), arrows, nan], dim=1).flatten(0, 1)
-        labels = [f"feat {j} | D={w:+.3f}"
-                  for j, w in zip(feat["indices"][order].tolist(), weights.tolist())]
-        hovers = [s for label in labels for s in (label, label, "")]
-        return segs, hovers
+        The token is decoded inline from ``sequences[row, col]`` for each sampled position —
+        no shared sequence file, no per-composite context window. Hover text is just the token.
+        """
+        directory = pathlib.Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        for idx, composite_id in enumerate(composite_ids):
+            sample, feats = self._sample(idx, k)
+            token_ids = self.sequences[self.row[sample], self.col[sample]].cpu().tolist()
+            tokens = [t.replace("Ġ", " ").replace("Ċ", " ⏎ ")
+                      for t in tokenizer.convert_ids_to_tokens(token_ids)]
+            pl.DataFrame({
+                "x": feats[:, 0].cpu(),
+                "y": feats[:, 1].cpu(),
+                "z": feats[:, 2].cpu(),
+                "intensity": self.intensity[sample, idx].float().cpu(),
+                "token": tokens,
+            }).write_ipc(directory / f"composite_{composite_id:05d}.feather",
+                          compat_level=pl.CompatLevel.oldest())
 
-    def __call__(self, idx, tokenizer, *, k=16384, window=10, n_arrows=16, title=None):
-        sample, feats = self._sample(idx, k)
-        tokens, contexts = self._hover(sample, tokenizer, window)
-        segs, arrow_hov = self._arrows(idx, n_arrows)
-        segs = segs * feats.abs().max()  # scale arrows to cloud radius
-
-        v = self.intensity[sample, idx].float()
-        eig = self.eigvals[idx]
-        spectrum = eig[eig.abs() > 1e-3 * eig.abs().max()].sort().values
-        lam = self.top_eigvals[idx]
-        live = lam.abs() > 1e-3 * lam.abs().max()  # skip rank-deficient axes (1-D bool tensor)
-        contribs = feats.square() * lam
-        top_15 = Counter(tokens).most_common(15)
-
-        fig = make_subplots(
-            rows=4, cols=2, column_widths=[0.72, 0.28],
-            specs=[[{"type": "scene", "rowspan": 4}, {"type": "xy"}],
-                   [None, {"type": "xy"}], [None, {"type": "xy"}], [None, {"type": "xy"}]],
-            subplot_titles=("", "eigenvalue spectrum", "per-feature density (Hoyer)",
-                            "top-3 eigvec contribution λ·v²", "top tokens in sample"),
-            horizontal_spacing=0.05, vertical_spacing=0.06,
-        )
-        fig.add_trace(go.Scatter3d(
-            x=feats[:, 0].cpu(), y=feats[:, 1].cpu(), z=feats[:, 2].cpu(), mode="markers",
-            marker=dict(size=3, color=v.cpu(), colorscale="Blues", showscale=False),
-            text=tokens, customdata=contexts,
-            hovertemplate="<b>%{text}</b><br>%{customdata}<extra></extra>",
-        ), row=1, col=1)
-        fig.add_trace(go.Scatter3d(
-            x=segs[:, 0].cpu(), y=segs[:, 1].cpu(), z=segs[:, 2].cpu(), mode="lines",
-            line=dict(color="black", width=4),
-            hovertext=arrow_hov, hoverinfo="text", showlegend=False,
-        ), row=1, col=1)
-        fig.add_trace(go.Scatter3d(
-            x=[0], y=[0], z=[0], mode="markers", marker=dict(size=10, color="black"),
-            hovertemplate="origin<extra></extra>", showlegend=False,
-        ), row=1, col=1)
-        fig.add_trace(go.Bar(
-            y=spectrum.cpu(),
-            marker_color=["#d62728" if e > 0 else "#1f77b4" for e in spectrum.tolist()],
-            showlegend=False, hovertemplate="λ = %{y:.3f}<extra></extra>",
-        ), row=1, col=2)
-        fig.add_trace(go.Bar(
-            x=[str(int(j)) for j in self.features[idx]["indices"].tolist()],
-            y=self.densities[idx].cpu(), marker_color="#2ca02c", showlegend=False,
-            hovertemplate="feature %{x}<br>density = %{y:.3f}<extra></extra>",
-        ), row=2, col=2)
-        for w in live.nonzero(as_tuple=True)[0].tolist():
-            fig.add_trace(go.Histogram(
-                x=contribs[:, w].cpu(), name=f"v{w} (λ={lam[w].item():+.2f})",
-                marker_color=("#9467bd", "#17becf", "#bcbd22")[w], opacity=0.55,
-                hovertemplate="λv² = %{x:.3f}<br>n = %{y}<extra></extra>",
-            ), row=3, col=2)
-        fig.add_trace(go.Bar(
-            x=[t for t, _ in top_15], y=[n for _, n in top_15],
-            marker_color="#ff7f0e", showlegend=False,
-            hovertemplate="%{x}<br>n = %{y}<extra></extra>",
-        ), row=4, col=2)
-
-        fig.update_scenes(xaxis_visible=False, yaxis_visible=False, zaxis_visible=False)
-        fig.update_xaxes(title_text="feature index", title_font_size=9, row=2, col=2)
-        fig.update_xaxes(title_text="contribution", title_font_size=9, row=3, col=2)
-        fig.update_xaxes(tickangle=-30, tickfont=dict(size=9), row=4, col=2)
-        fig.update_layout(
-            title=title, title_x=0.36, title_font_size=14,
-            height=900, width=1400, margin=dict(l=0, r=0, t=40 if title else 30, b=20),
-            template="plotly_white", barmode="overlay",
-            legend=dict(yanchor="top", y=0.46, xanchor="right", x=0.99, font=dict(size=9)),
-        )
-        return fig
+            (directory / f"composite_{composite_id:05d}.json").write_text(json.dumps({
+                "composite_id": int(composite_id),
+                "eigvals": self.eigvals[idx].cpu().tolist(),
+            }, indent=2))

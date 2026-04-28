@@ -1,16 +1,17 @@
 defaults:
   - _self_
 
-model_name: Qwen/Qwen3-0.6B-Base
+model_name: Qwen/Qwen3-0.6B
 hook_layer: 18
 hook_target: mlp          # 'layer' (residual stream input) or 'mlp' (mlp input)
 
 autoencoder:
   kind: vanilla
   version: 2
-  expansion: 16
-  bottleneck: 4
+  expansion: 8
+  bottleneck: 8
   hoyer: 0.1              # weight on the activation Hoyer-density penalty (loss is in [0, 1])
+  k: null                 # TopK SAE only: features kept per token
   tags: []
 
 data:
@@ -27,12 +28,9 @@ sparsifier:
   nnz: 1.0                # fraction of D weights kept (final target after warmup); 1.0 = off
   warmup: 0.5             # anneal mask over the first <warmup> fraction of training
   finetune: 0.2           # freeze mask in the last <finetune> fraction of training
-  power: 2.0              # polynomial decay exponent: derivative -> 0 as t -> 1 (gentle landing)
 
 project: null             # wandb project; null disables wandb logging
 push_to_hub: false
-
-activations: null         # cache path, e.g. "_activations/qwen3-0.6b-l18-mlp"; null disables (re-computes every run)
 
 hydra:
   job:

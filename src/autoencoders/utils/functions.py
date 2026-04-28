@@ -14,6 +14,7 @@ def density(x: Float[Tensor, "... x"], dim: int = -1):
     size = x.size(dim) if isinstance(dim, int) else product(x.size(d) for d in dim)
     return (x.norm(p=1, dim=dim) / x.norm(p=2, dim=dim).clamp_min(1e-10) - 1.0) / (size**0.5 - 1.0)
 
+
 def tiled_product(
     x: Float[Tensor, "... hid"],
     left: Float[Tensor, "hid feat"],

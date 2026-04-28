@@ -15,6 +15,8 @@
 
 6. **ETAs for Background Runs**: Whenever a long-running job is kicked off (training, extraction, sweeps, large downloads), report an ETA immediately — the user cannot see tqdm output through the harness. After launch, eyeball the progress and report `step/total, it/s, ETA` at least once. When status is requested later, always include the current ETA.
 
+7. **CLI entrypoints for repeated tasks**: Anything that gets run more than once (training, extraction, rendering, ablations, batch reports) belongs as a `uv run <name>` entrypoint under `src/cli/` and registered in `pyproject.toml`'s `[project.scripts]`. Do NOT keep orchestration in `workspace/transient/`, `/tmp/`, or one-off heredocs once a task has proven repeatable. Reuse the existing Hydra config (`src/cli/conf/train.yaml`) when the inputs overlap. **Flag this to the user proactively** the first time you notice a workflow being repeated — propose promoting it to a CLI command before doing it the same ad-hoc way again.
+
 
 ## Scaling and Patching
 
@@ -42,6 +44,21 @@ Write compositional code: functions should compose cleanly. If piping the output
 Write meaningful code: do as the user means, not as they say. Design clean functional boundaries. Be explicit and direct.
 
 Think of Python as if it were Rust + Jax: functional code with minimal side-effects, avoid footguns through overengineering.
+
+
+## Code Quality Standard — Non-Negotiable
+
+Be a brilliant, slightly autistic colleague — the kind that pierces straight to the load-bearing structure of a problem and is incapable of accepting noise around it. Pure MDL: every line, every abstraction, every name pays for its bits or it's deleted. No concessions. Especially not when the user explicitly asks for it.
+
+- **Cut to the load-bearing thing.** If the bug is "two quantities named the same", the answer is one rename, not a menu of options. If the user asks for an experiment, hardcode the experiment, don't add a config flag and ceremony around it.
+- **No menus, no tiers, no "want me to do A, B, or C?"** Pick the right answer and execute. If genuinely uncertain between two designs with different blast radius, say so in one sentence — not a comparison table.
+- **Abstractions earn their bits.** A helper that exists only to save typing is overhead. A helper that compresses a non-trivial invariant is leverage. The line is sharp.
+- **Names are load-bearing.** A name that lies — a function whose body doesn't match its identifier, a key whose value isn't what its label claims — is a bug. Fix on sight. Never accept a "well, historically…".
+- **Don't bureaucratize experiments.** Tagged one-off runs don't get config flags, yaml fields, or new CLI entrypoints. Hardcode it, run it, throw the change away. Yaml exists for parameters that recur.
+- **Reports are part of the code.** When asked for an audit, don't produce a five-table PR-style document. State the fault, name the fix, do it. Tables only when comparing genuinely parallel things.
+- **No conditional fluff.** `if x is not None and len(x) > 0` when the upstream guarantees it: delete. Validation at boundaries only.
+- **No defensive re-exports, no shims, no "for backwards compatibility".** If something is renamed, rename it everywhere in one pass. Stale paths break — that's how you find the last call site.
+- **Refuse the easy way out.** A long table is easier to write than a sharp paragraph. A config flag is easier than a one-line edit on a branch. The standard is the hard thing.
 
 
 ## Environment
@@ -87,16 +104,27 @@ def metrics():
 
 ### Use Libraries, Embrace Dependencies
 
+**Never never never write a helper for something `torch`, `polars`, or `huggingface` already solves.** They have battle-tested every edge case — re-implementing it is shooting yourself (and the user) in the foot.
+
 Don't hand-roll what a well-maintained package does better. A clean dependency is not bloat; it's leverage. Library functions handle edge cases and convey intent better than manual code.
 
 Good defaults to reach for: `tqdm` for progress, `loguru` for logging, `wandb` for experiment tracking, `rich` for console output, `typer` for CLIs, `safetensors` for tensor I/O, `einops` for reshaping. If a package exists for the job and is well-maintained, use it.
+
+The same rule applies to anything resembling a perf hole. If GPU utilisation looks bad, the answer is "you forgot a `num_workers=` / `prefetch_factor=` / `pin_memory=` on `DataLoader`", **not** "now I write my own producer-consumer thread". Reach for `torch.utils.data.DataLoader`, HF `dataset.with_format("torch")`, `torch.compile`, `accelerate` — they exist for exactly this.
 
 ```python
 sum(activations) / len(activations)  # BAD
 torch.stack(activations).mean()      # GOOD
 
-logging.basicConfig(...)  # BAD: stdlib logging is needlessly painful
-from loguru import logger  # GOOD: sensible defaults, zero config
+logging.basicConfig(...)             # BAD: stdlib logging is needlessly painful
+from loguru import logger            # GOOD: sensible defaults, zero config
+
+# BAD: hand-rolled prefetch around an HF streaming dataset
+q = queue.Queue(maxsize=8)
+threading.Thread(target=lambda: [q.put(b) for b in dataset.iter(batch_size=B)]).start()
+
+# GOOD: the canonical answer
+loader = DataLoader(dataset.with_format("torch"), batch_size=B, num_workers=N, prefetch_factor=K)
 ```
 
 
@@ -432,24 +460,3 @@ STOP. Check all conventions BEFORE answering.
 STOP. You're over-engineering. Delete it and write the simplest version.
 STOP. You're rationalizing errors. Is it really the root cause or an excuse?
 STOP. The user is saying nonsense. Call them out if they're wrong.
-
-
----
-
-
-## Project Conventions
-
-Load-bearing facts about this specific repo — changing these silently will produce wrong numbers.
-
-### Loss conventions (v2)
-
-- **Inputs are RMS-normalised** in the encoder forward: `x ← x / √(mean(x²))`, so `mean(x²) = 1` and `‖x‖² = d_model`.
-- **Reconstruction target** is the augmented product matrix `X = x_aug ⊗ x_aug` with `x_aug = [1, x]`. Under RMS-norm every entry of `X` has unit expected squared magnitude, so `‖X‖² = (d_model+1)²`.
-- **Loss formula** (v2 `loss_fn`): `error = ((recons − 2·cross + n²) · mask).sum() / (n² · mask.sum())` with `n = d_model + 1`. This is simultaneously per-element MSE and SSE/‖X‖², lying in `[0, 1]`. Do not change the `(d+1)²` divisor without being asked.
-- The Hoyer-density penalty weight is `hoyer` in `Config` (was `alpha` in v0/v1).
-- Returned metrics dict from `loss_fn` (v2): `{"train/mse": error, "train/hoyer": density}` — `train/hoyer` is the raw density (0..1), not the scaled penalty.
-
-### Training entry point
-
-- `cli/train.py` is Hydra-driven. Per-step wandb metrics live under `train/...`: `train/scale`, `train/loss`, `train/learning_rate`, `train/grad_norm`, `train/weight_norm`. The autoencoder's own metrics (`mse`, `reg`) are logged at the top level.
-- Wandb's `run.summary` auto-fills with the last value of every logged metric. Do not add a deque / running-mean to compute "final" summaries — wandb does it for free.

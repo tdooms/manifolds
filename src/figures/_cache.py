@@ -2,24 +2,25 @@
 
 Each figure module exports::
 
-    def compute() -> dict[str, pd.DataFrame | torch.Tensor | dict[str, torch.Tensor] | Any]:
+    def compute() -> dict[str, pl.DataFrame | torch.Tensor | dict[str, torch.Tensor] | Any]:
         ...                                  # heavy computation
     def render(data: dict) -> plotly.Figure:
         ...                                  # cheap, deterministic
 
-`save` writes one file per dict entry, routing by value type:
-    - ``pd.DataFrame``                  → ``<key>.feather``
+``save`` writes one file per dict entry, routed by value type:
+
+    - ``pl.DataFrame``                  → ``<key>.feather``
     - ``torch.Tensor``                  → ``<key>.safetensors``  (single-tensor file)
     - ``dict[str, torch.Tensor]``       → ``<key>.safetensors``  (multi-tensor file)
     - anything else                     → ``<key>.json``
 
-`load` reads the directory back into the same dict shape.
+``load`` reads the directory back into the same dict shape.
 """
 import json
 import pathlib
 from typing import Any
 
-import pandas as pd
+import polars as pl
 import torch
 from safetensors.torch import load_file, save_file
 
@@ -31,8 +32,8 @@ def _is_tensor_dict(v: Any) -> bool:
 def save(data: dict[str, Any], path: pathlib.Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     for key, value in data.items():
-        if isinstance(value, pd.DataFrame):
-            value.to_feather(path / f"{key}.feather")
+        if isinstance(value, pl.DataFrame):
+            value.write_ipc(path / f"{key}.feather")
         elif isinstance(value, torch.Tensor):
             save_file({key: value.contiguous().cpu()}, path / f"{key}.safetensors")
         elif _is_tensor_dict(value):
@@ -45,7 +46,7 @@ def load(path: pathlib.Path) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for f in sorted(path.iterdir()):
         if f.suffix == ".feather":
-            out[f.stem] = pd.read_feather(f)
+            out[f.stem] = pl.read_ipc(f)
         elif f.suffix == ".safetensors":
             tensors = load_file(f)
             out[f.stem] = tensors[f.stem] if list(tensors.keys()) == [f.stem] else tensors
