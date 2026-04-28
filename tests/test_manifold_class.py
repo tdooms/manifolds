@@ -126,6 +126,43 @@ def test_histogram_counts_cover_full_stream(tmp_path):
     assert (m.hist_counts.sum(dim=-1) == expected_total).all()
 
 
+def test_h_accumulators_match_direct_sums(tmp_path):
+    """`h_abs_sum`, `h_sq_sum`, `n_tokens` must match a direct computation on the
+    full streamed activation tensor — these drive the Hoyer density downstream."""
+    torch.manual_seed(5)
+    steps, batch, dim = 4, 4, 12
+    cache = _build_cache(tmp_path, steps, batch, dim)
+    forms = torch.stack([_random_form(dim, s) for s in (0, 1, 2)])
+    m = Manifold(_IdAE(), cache, forms, k=8, chunk=2, steps=steps)
+
+    acts = _read_acts(tmp_path, batch, steps)
+    h_full = einsum(acts, forms, acts, "n a, m a c, n c -> n m")
+    expected_abs = h_full.abs().sum(0)
+    expected_sq = h_full.square().sum(0)
+
+    assert m.n_tokens == steps * batch
+    assert torch.allclose(m.h_abs_sum, expected_abs, atol=1e-3)
+    assert torch.allclose(m.h_sq_sum, expected_sq, atol=1e-3)
+
+
+def test_density_formula_recovers_known_cases(tmp_path):
+    """Hoyer density (||h||₁/||h||₂ − 1)/(√n − 1): perfectly sparse → 0, uniform → 1."""
+    # Build a tiny "h" by hand, in the same space as Manifold's accumulators.
+    n = 1024
+    sparse = torch.zeros(n); sparse[0] = 5.0                    # one-hot
+    uniform = torch.ones(n)
+    half = torch.cat([torch.ones(n // 2), torch.zeros(n // 2)])  # half-active
+
+    def density(h):
+        ratio = h.abs().sum() / h.square().sum().sqrt().clamp_min(1e-10)
+        return ((ratio - 1) / (n**0.5 - 1)).clamp(0, 1).item()
+
+    assert density(sparse) < 1e-3
+    assert abs(density(uniform) - 1.0) < 1e-3
+    # Half-active vector has ||h||_1=n/2, ||h||_2=√(n/2). Ratio=√(n/2). Density≈√(1/2)≈0.71.
+    assert 0.69 < density(half) < 0.73
+
+
 def test_neighbours_excludes_self_and_returns_k(tmp_path):
     """Top-K neighbours must be a (m, top) tensor with no self-matches."""
     torch.manual_seed(4)
