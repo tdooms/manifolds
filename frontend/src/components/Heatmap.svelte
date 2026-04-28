@@ -1,11 +1,11 @@
 <script>
   import { bindChart } from "../lib/echart.js";
 
+  import { padId } from "../lib/data.js";
+
   let { ids, matrix } = $props();
-  const navigate = (id) => {
-    const padded = String(id).padStart(5, "0");
-    window.location.href = `${import.meta.env.BASE_URL}composite/${padded}`;
-  };
+  const navigate = (id) =>
+    (window.location.href = `${import.meta.env.BASE_URL}composite/${padId(id)}`);
   let node;
   let chart = $state(null);
 
@@ -18,10 +18,7 @@
   $effect(() => {
     if (!chart || !ids || !matrix) return;
     const labels = ids.map(String);
-    const data = [];
-    for (let i = 0; i < ids.length; i++) {
-      for (let j = 0; j < ids.length; j++) data.push([j, i, matrix[i][j]]);
-    }
+    const data = matrix.flatMap((row, i) => row.map((v, j) => [j, i, v]));
     chart.set({
       backgroundColor: "transparent",
       grid: { left: 80, right: 80, top: 30, bottom: 70 },

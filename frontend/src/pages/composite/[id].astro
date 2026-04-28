@@ -5,20 +5,18 @@ import Histogram from "../../components/Histogram.svelte";
 import Spectrum from "../../components/Spectrum.svelte";
 import TokenGrid from "../../components/TokenGrid.svelte";
 import { readJson } from "../../lib/build.js";
-import { BASE, NAME } from "../../lib/data.js";
+import { BASE, NAME, padId } from "../../lib/data.js";
 
 export async function getStaticPaths() {
   const { readJson } = await import("../../lib/build.js");
+  const { padId } = await import("../../lib/data.js");
   const index = readJson("index.json");
   const ids = [...new Set([...index.ranked, ...index.random])];
-  return ids.map((id) => ({
-    params: { id: String(id).padStart(5, "0") },
-    props: { id },
-  }));
+  return ids.map((id) => ({ params: { id: padId(id) }, props: { id } }));
 }
 
 const { id } = Astro.props;
-const paddedId = String(id).padStart(5, "0");
+const paddedId = padId(id);
 const meta = readJson(`composite_${paddedId}.json`);
 const index = readJson("index.json");
 const baseUrl = import.meta.env.BASE_URL;
@@ -36,26 +34,22 @@ const spectrum = meta.eigvals.filter((v) => Math.abs(v) > 1e-3 * peak).sort((a, 
         {BASE}<br />{NAME}
       </div>
       <ul class="space-y-0 text-xs font-mono">
-        {sorted.map((cid) => {
-          const padded = String(cid).padStart(5, "0");
-          const active = cid === id;
-          return (
-            <li>
-              <a
-                href={`${baseUrl}composite/${padded}`}
-                class:list={[
-                  "block px-2 py-0.5 rounded",
-                  active ? "bg-primary text-primary-content" : "hover:bg-base-200",
-                ]}
-              >
-                {padded}
-                <span class:list={["ml-1 tabular-nums", active ? "opacity-70" : "opacity-50"]}>
-                  {index.scores[cid].toFixed(3)}
-                </span>
-              </a>
-            </li>
-          );
-        })}
+        {sorted.map((cid) => (
+          <li>
+            <a
+              href={`${baseUrl}composite/${padId(cid)}`}
+              class:list={[
+                "block px-2 py-0.5 rounded",
+                cid === id ? "bg-primary text-primary-content" : "hover:bg-base-200",
+              ]}
+            >
+              {padId(cid)}
+              <span class:list={["ml-1 tabular-nums", cid === id ? "opacity-70" : "opacity-50"]}>
+                {index.scores[cid].toFixed(3)}
+              </span>
+            </a>
+          </li>
+        ))}
       </ul>
     </aside>
 

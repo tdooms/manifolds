@@ -12,6 +12,7 @@ import { BASE, NAME } from "../src/lib/data.js";
 const ROOT = `/home/thomas/bae/artifacts/manifolds/${BASE}/${NAME}`;
 
 const loadFeather = (path) => parseIPC(readFileSync(path).buffer);
+const loadCtx = (path) => new Uint16Array(readFileSync(path).buffer);
 const loadJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 
 const index = loadJson(join(ROOT, "index.json"));
@@ -29,31 +30,32 @@ let checked = 0;
 for (const id of [...new Set([...index.ranked, ...index.random])]) {
   const padded = String(id).padStart(5, "0");
   const feather = loadFeather(join(ROOT, `composite_${padded}.feather`));
+  const ctx = loadCtx(join(ROOT, `composite_${padded}_ctx.bin`));
   const meta = loadJson(join(ROOT, `composite_${padded}.json`));
 
-  for (const k of ["x", "y", "z", "intensity", "token"]) {
+  for (const k of ["x", "y", "z", "intensity"]) {
     assert.ok(feather[k]?.length > 0, `${padded}: missing column ${k}`);
   }
   assert.ok(feather.x instanceof Int16Array, `${padded}: x is not Int16Array`);
   assert.ok(feather.intensity instanceof Uint8Array, `${padded}: intensity is not Uint8Array`);
-  assert.ok(feather.token instanceof Uint16Array || feather.token instanceof Uint32Array,
-    `${padded}: token codes are not unsigned ints`);
 
-  for (const k of ["composite_id", "eigvals", "histogram", "vocab",
-                   "xyz_scale", "intensity_min", "intensity_max", "top"]) {
+  for (const k of ["composite_id", "eigvals", "histogram", "vocab", "context_stride",
+                   "origin", "intensity_min", "intensity_max", "top"]) {
     assert.ok(meta[k] != null, `${padded}: missing meta.${k}`);
   }
   assert.equal(meta.composite_id, id, `${padded}: id mismatch`);
-  assert.ok(Array.isArray(meta.vocab) && meta.vocab.every((v) => typeof v === "string"),
-    `${padded}: vocab not array of strings`);
-  assert.ok(Array.isArray(meta.top) && meta.top[0]?.context, `${padded}: top entries malformed`);
+  assert.equal(meta.origin.length, 3, `${padded}: origin shape`);
+  assert.equal(ctx.length, feather.x.length * meta.context_stride,
+    `${padded}: context buffer length mismatch`);
 
   // Round-trip via dequantize (the same path the dashboard takes).
-  const points = dequantize(feather, meta);
+  const points = dequantize(feather, ctx, meta);
   assert.equal(points.xyz.length, feather.x.length * 3);
-  assert.equal(points.tokens.length, feather.x.length);
-  assert.ok(points.tokens.every((t) => typeof t === "string"), `${padded}: dequant tokens`);
+  assert.equal(points.contextCodes.length, feather.x.length * points.contextStride);
+  // Every code must index into the vocab.
+  const maxCode = points.contextCodes.reduce((m, v) => (v > m ? v : m), 0);
+  assert.ok(maxCode < points.vocab.length, `${padded}: code ${maxCode} oob vs vocab ${points.vocab.length}`);
 
   checked++;
 }
-console.log(`all ${checked} composites OK — quantized data contract holds`);
+console.log(`all ${checked} composites OK — context-aware data contract holds`);

@@ -5,7 +5,7 @@
   let { points } = $props();
 
   let canvas;
-  let tooltipText = $state(null);
+  let hover = $state(null);                 // { tokens: string[], center: number }
   let tooltipPos = $state({ x: 0, y: 0 });
 
   // Custom shader avoids `gl_PointSize` (Apple/ANGLE clamps it hard) — render
@@ -87,7 +87,7 @@
     controls.rotateSpeed = 0.6;
 
     canvas.addEventListener("pointermove", onPointerMove);
-    canvas.addEventListener("pointerleave", () => (tooltipText = null));
+    canvas.addEventListener("pointerleave", () => (hover = null));
 
     new ResizeObserver(resize).observe(canvas);
     resize();
@@ -169,10 +169,15 @@
       if (d2 < bestDist2) { bestDist2 = d2; bestI = i; }
     }
     if (bestDist2 < tol2) {
-      tooltipText = points.vocab[points.codes[bestI]];
+      const stride = points.contextStride;
+      const start = bestI * stride;
+      const center = stride >> 1;
+      const tokens = new Array(stride);
+      for (let i = 0; i < stride; i++) tokens[i] = points.vocab[points.contextCodes[start + i]];
+      hover = { tokens, center };
       tooltipPos = { x: e.clientX + 10, y: e.clientY + 10 };
     } else {
-      tooltipText = null;
+      hover = null;
     }
   }
 
@@ -185,11 +190,14 @@
 
 <div class="relative w-full h-full">
   <canvas bind:this={canvas} class="block w-full h-full"></canvas>
-  {#if tooltipText !== null}
+  {#if hover}
     <div
-      class="fixed z-50 pointer-events-none bg-base-300/95 text-base-content text-xs font-mono px-2 py-1 rounded shadow-md whitespace-pre"
+      class="fixed z-50 pointer-events-none bg-base-300/95 text-xs font-mono px-2 py-1 rounded shadow-md max-w-md truncate"
       style="left: {tooltipPos.x}px; top: {tooltipPos.y}px;">
-      {tooltipText}
+      {#each hover.tokens as t, i}<span
+          class={i === hover.center
+            ? "text-base-content font-semibold"
+            : "text-base-content/40"}>{t}</span>{/each}
     </div>
   {/if}
 </div>

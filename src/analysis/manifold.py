@@ -60,14 +60,16 @@ class Manifold:
         return sample, feats[sample]
 
     def dump(self, directory, sequences, tokenizer, composite_ids,
-             *, k=16384, hist_bins=64, top_k=32, context=10):
-        """Per composite, write a quantized feather + a JSON of population stats and top-K tokens.
+             *, k=16384, hist_bins=64, top_k=32, context=10, hover_context=5):
+        """Per composite, write a quantized feather, a sister context buffer, and a JSON.
 
-        Wire format is per-composite-quantized (int16 xyz with a single ``xyz_scale``,
-        uint8 ``intensity`` with ``[intensity_min, intensity_max]``, dictionary-encoded ``token``
-        codes into ``vocab``). Frontend dequantizes once at load. Drops ``seq_idx`` / ``pos``
-        from the wire — they're consumed here to resolve ``top`` (top-K tokens with
-        surrounding context) and the firing histogram.
+        Wire format:
+          ``composite_NNNNN.feather``: int16 xyz (centred + unit-ball scaled here),
+              uint8 intensity rescaled into ``[intensity_min, intensity_max]``.
+          ``composite_NNNNN_ctx.bin``: flat uint16 buffer, length ``k * (2·hover_context+1)``,
+              indices into per-composite ``vocab``. Centre token at ``stride >> 1``.
+          ``composite_NNNNN.json``: eigvals, vocab, origin (data-zero in unit-ball coords),
+              intensity range, signed-h histogram, top-K tokens with ±context surroundings.
         """
         directory = pathlib.Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
@@ -92,19 +94,26 @@ class Manifold:
             i_range = max(i_max - i_min, 1e-12)
             intensity_q = ((intensity - i_min) / i_range * 255).round().clamp(0, 255).to(torch.uint8).numpy()
 
-            # Dictionary-encode tokens: per-composite vocab + uint16/uint32 codes.
-            token_strings = _decode(tokenizer, sequences[seq_idx, pos].tolist())
-            vocab, codes = np.unique(token_strings, return_inverse=True)
-            codes = codes.astype(np.uint16 if len(vocab) < 65536 else np.uint32)
+            # Per-row hover context: ±hover_context tokens around each sample, packed
+            # into a sister `*_ctx.bin` (flat uint16) — keeps the feather minimal and
+            # sidesteps Arrow's nested-list types in JS.
+            stride = 2 * hover_context + 1
+            offsets = torch.arange(-hover_context, hover_context + 1)
+            ctx_pos = (pos[:, None] + offsets[None, :]).clamp(0, seq_len - 1)
+            ctx_seq = seq_idx[:, None].expand(-1, stride)
+            ctx_strings = _decode(tokenizer, sequences[ctx_seq, ctx_pos].flatten().tolist())
+            vocab, codes_flat = np.unique(ctx_strings, return_inverse=True)
+            assert len(vocab) < 65536, f"context vocab > uint16 ({len(vocab)})"
+            codes_2d = codes_flat.astype(np.uint16).reshape(-1, stride)
 
             pl.DataFrame({
                 "x": xyz_q[:, 0],
                 "y": xyz_q[:, 1],
                 "z": xyz_q[:, 2],
                 "intensity": intensity_q,
-                "token": codes,
             }).write_ipc(directory / f"composite_{composite_id:05d}.feather",
                           compat_level=pl.CompatLevel.oldest())
+            (directory / f"composite_{composite_id:05d}_ctx.bin").write_bytes(codes_2d.tobytes())
 
             # Histogram across the full streamed cache (not the importance-sampled subset).
             counts, edges = torch.histogram(self.h[:, idx].cpu(), bins=hist_bins)
@@ -126,6 +135,7 @@ class Manifold:
                 "eigvals": self.eigvals[idx].cpu().tolist(),
                 "histogram": {"counts": counts.tolist(), "edges": edges.tolist()},
                 "vocab": vocab.tolist(),
+                "context_stride": int(stride),
                 "origin": origin,
                 "intensity_min": float(i_min),
                 "intensity_max": float(i_max),

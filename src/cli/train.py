@@ -25,7 +25,7 @@ def main(cfg: DictConfig) -> None:
 
     base = cfg.model_name.lower().split("/")[-1]
     cache_path = ACTIVATIONS / f"{base}-l{cfg.hook_layer:02d}-{cfg.hook_target}"
-    cache = Cache(cache_path, batch_size=cfg.data.batch_size,
+    cache = Cache(cache_path, batch_size=cfg.data.batch_size * cfg.data.sequence_length,
                   model_name=cfg.model_name, layer=cfg.hook_layer, hook_target=cfg.hook_target)
 
     peek_acts, _, _ = next(iter(cache))                                     # AE inherits d_model + dtype from data

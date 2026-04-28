@@ -1,11 +1,11 @@
 <script>
   import { bindChart } from "../lib/echart.js";
 
+  import { padId } from "../lib/data.js";
+
   let { composites } = $props();
-  const navigate = (id) => {
-    const padded = String(id).padStart(5, "0");
-    window.location.href = `${import.meta.env.BASE_URL}composite/${padded}`;
-  };
+  const navigate = (id) =>
+    (window.location.href = `${import.meta.env.BASE_URL}composite/${padId(id)}`);
   let node;
   let chart = $state(null);
 
@@ -21,7 +21,6 @@
       value: [c.hoyer, c.top_eigval, c.nnz, c.id],
       name: String(c.id),
     }));
-    const nnzs = composites.map((c) => c.nnz);
     chart.set({
       backgroundColor: "transparent",
       grid: { left: 60, right: 90, top: 30, bottom: 56 },
@@ -38,9 +37,8 @@
         axisLabel: { fontSize: 10, color: "#888" }, nameTextStyle: { fontSize: 11, color: "#888" },
       },
       visualMap: {
-        type: "continuous",
-        min: Math.min(...nnzs), max: Math.max(...nnzs),
-        dimension: 2, right: 10, top: "center", calculable: true, orient: "vertical",
+        type: "continuous", dimension: 2,
+        right: 10, top: "center", calculable: true, orient: "vertical",
         inRange: { color: ["#fde68a", "#f59e0b", "#dc2626"] },
         textStyle: { fontSize: 9, color: "#888" },
         text: ["nnz", ""],

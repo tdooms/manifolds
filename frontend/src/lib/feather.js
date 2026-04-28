@@ -8,18 +8,21 @@ export function parseIPC(buffer) {
   return cols;
 }
 
-export async function loadFeather(url) {
-  return parseIPC(await (await fetch(url)).arrayBuffer());
-}
+export const loadFeather = async (url) =>
+  parseIPC(await (await fetch(url)).arrayBuffer());
+
+export const loadContextBin = async (url) =>
+  new Uint16Array(await (await fetch(url)).arrayBuffer());
 
 const Q = 1 / 32767;
 
 /**
- * Dequantize a manifold composite. Coords arrive already centred + unit-ball
- * scaled from the renderer; we just float-cast them. Tokens stay as codes +
- * vocab — the dashboard only needs them on hover, not in bulk.
+ * Dequantize a manifold composite. xyz is already centred + unit-ball scaled
+ * by the renderer; we just float-cast it. Hover-context (uint16 codes into the
+ * per-composite vocab) lives in a sister buffer `contextCodes`, with stride =
+ * `meta.context_stride` tokens per sample (centre at `stride >> 1`).
  */
-export function dequantize(feather, meta) {
+export function dequantize(feather, contextCodes, meta) {
   const n = feather.x.length;
   const xyz = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
@@ -31,7 +34,8 @@ export function dequantize(feather, meta) {
     n,
     xyz,
     intensity: feather.intensity,
-    codes: feather.token,
+    contextCodes,
+    contextStride: meta.context_stride,
     vocab: meta.vocab,
     origin: meta.origin,
   };
