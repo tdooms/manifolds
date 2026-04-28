@@ -1,0 +1,56 @@
+---
+import Layout from "../layouts/Default.astro";
+import Overview from "../components/Overview.svelte";
+import { readJson } from "../lib/build.js";
+import { BASE, NAME } from "../lib/data.js";
+
+const index = readJson("index.json");
+const baseUrl = import.meta.env.BASE_URL;
+
+const ids = [...new Set([...index.ranked, ...index.random])];
+const composites = ids.map((id) => ({
+  id,
+  hoyer: index.scores[id],
+  top_eigval: index.top_eigvals[id],
+  nnz: index.nnz[id],
+}));
+const sorted = [...composites].sort((a, b) => a.hoyer - b.hoyer);
+---
+<Layout title="bae · overview">
+  <div class="grid grid-cols-[1fr_22rem] h-full">
+    <section class="p-4 flex flex-col gap-2">
+      <header>
+        <h1 class="text-xl">composite landscape</h1>
+        <p class="text-xs text-base-content/60">
+          one dot per live composite · x = hoyer (lower → more selective) · y = top |λ| · color = nnz · click to dive in
+        </p>
+      </header>
+      <div class="flex-1 min-h-0">
+        <Overview client:load composites={composites} />
+      </div>
+    </section>
+
+    <aside class="border-l border-base-300 p-4 space-y-3 overflow-y-auto">
+      <div class="font-mono text-[10px] text-base-content/60 leading-tight">
+        {BASE}<br />{NAME}
+      </div>
+      <h2 class="text-xs uppercase text-base-content/60">composites · ranked</h2>
+      <ul class="space-y-0 text-xs font-mono">
+        {sorted.map((c) => {
+          const padded = String(c.id).padStart(5, "0");
+          return (
+            <li>
+              <a
+                href={`${baseUrl}composite/${padded}`}
+                class="block px-2 py-0.5 rounded hover:bg-base-200"
+              >
+                {padded}
+                <span class="ml-1 text-base-content/50 tabular-nums">{c.hoyer.toFixed(3)}</span>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+    </aside>
+  </div>
+</Layout>

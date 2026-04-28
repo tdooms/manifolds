@@ -1,0 +1,21 @@
+---
+import Layout from "../layouts/Default.astro";
+import Heatmap from "../components/Heatmap.svelte";
+import { readJson } from "../lib/build.js";
+import { BASE, NAME } from "../lib/data.js";
+
+const sim = readJson("similarity.json");
+---
+<Layout title="bae · similarity">
+  <div class="h-full p-6 flex flex-col gap-2">
+    <header>
+      <h1 class="text-xl">composite similarity</h1>
+      <p class="text-xs text-base-content/60 font-mono">
+        {BASE} · {NAME} · Frobenius cosine of bilinear forms · click a cell to inspect
+      </p>
+    </header>
+    <div class="flex-1 min-h-0">
+      <Heatmap client:load ids={sim.ids} matrix={sim.matrix} />
+    </div>
+  </div>
+</Layout>

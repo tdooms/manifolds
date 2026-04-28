@@ -23,7 +23,7 @@ def test_composite_invariant(kind):
     """The features f = (Lx)(Rx) are gauge-DEPENDENT (scale by 1/s_j); the composites
     h = D·f absorb the inverse scale and ARE gauge-invariant."""
     ae = _ae(kind)
-    x = torch.randn(4, 8, ae.config.d_model, dtype=torch.float64)
+    x = torch.randn(32, ae.config.d_model, dtype=torch.float64)
     h_before = ae.down(ae(x))
     ae.canonicalize()
     h_after = ae.down(ae(x))

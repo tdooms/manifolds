@@ -1,11 +1,10 @@
-"""Train an autoencoder on a pre-extracted activation cache.
+"""Train an autoencoder on a pre-extracted token-flat cache.
 
-    uv run train                                                # all defaults
+    uv run train                                                # defaults from train.yaml
     uv run train autoencoder.kind=mixed sparsifier.nnz=0.1
     uv run train --multirun autoencoder.hoyer=0.0,0.1,0.5
 
-Reads ``ACTIVATIONS / <base>-l<NN>-<target>/`` (built by ``uv run extract``).
-Writes ``WEIGHTS / <base> / <ae.config.name>/``.
+Reads ``ACTIVATIONS/...`` (built by ``uv run extract``); writes ``WEIGHTS/<base>/<ae.config.name>/``.
 """
 import hydra
 import torch
@@ -29,8 +28,7 @@ def main(cfg: DictConfig) -> None:
     cache = Cache(cache_path, batch_size=cfg.data.batch_size,
                   model_name=cfg.model_name, layer=cfg.hook_layer, hook_target=cfg.hook_target)
 
-    # Peek the first batch for d_model + dtype; the AE inherits both directly from the data.
-    peek_acts, _ = next(iter(cache))                                        # (bs, d_model)
+    peek_acts, _, _ = next(iter(cache))                                     # AE inherits d_model + dtype from data
 
     autoencoder = Autoencoder.from_config(
         d_model=peek_acts.shape[-1],
@@ -39,7 +37,7 @@ def main(cfg: DictConfig) -> None:
         **OmegaConf.to_container(cfg.autoencoder, resolve=True),
     ).cuda().type(peek_acts.dtype)
 
-    # Muon handles 2D weights; AdamW picks up any 1D params (e.g. the per-composite Hoyer offset).
+    # Muon for 2-D weights, AdamW for 1-D (e.g. Mixed's per-composite Hoyer offset).
     weights = [p for p in autoencoder.parameters() if p.dim() == 2]
     scalars = [p for p in autoencoder.parameters() if p.dim() == 1]
     optimizers = [Muon(weights, lr=cfg.muon_lr, weight_decay=0)]
@@ -47,8 +45,8 @@ def main(cfg: DictConfig) -> None:
         optimizers.append(torch.optim.AdamW(scalars, lr=cfg.muon_lr, weight_decay=0))
     schedulers = [LinearLR(opt, start_factor=1.0, end_factor=0.0, total_iters=cfg.steps) for opt in optimizers]
 
-    # Top-k by gauge-invariant effective contribution |D[k, j]| · ‖L_j‖·‖R_j‖, not raw |D|.
-    # Avoids keeping phantom features (nonzero D, tiny L/R magnitude → no real contribution).
+    # Top-k by gauge-invariant effective contribution: |D[k,j]|·‖L_j‖·‖R_j‖. Avoids phantom
+    # features (large D, vanishing L/R) winning the mask.
     def importance(w, k):
         with torch.no_grad():
             s = (autoencoder.left.weight.norm(dim=1) * autoencoder.right.weight.norm(dim=1)).to(w.dtype)
@@ -72,9 +70,9 @@ def main(cfg: DictConfig) -> None:
                       config=OmegaConf.to_container(cfg, resolve=True))
            if cfg.project else None)
 
-    for step, (acts, *_) in progress:                                      # discard token_ids + prov
+    for step, (acts, *_) in progress:                                      # provenance ignored at train time
         acts = acts.to(device, non_blocking=True)
-        scale = torch.tensor(min(1.0, step / max(1, cfg.warmup_steps)))     # warmup_steps=0 ⇒ scale=1 from step 0
+        scale = torch.tensor(min(1.0, step / max(1, cfg.warmup_steps)))     # warmup_steps=0 → scale=1 immediately
         loss, metrics = autoencoder.loss_fn(acts, scale)
         assert torch.isfinite(loss), f"step {step}: non-finite loss = {loss.item()}, metrics = {metrics}"
 

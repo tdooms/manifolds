@@ -1,27 +1,7 @@
-"""Token-flat activation cache. Each shard holds parallel ``(n, d_model)`` activations and
-``(n,)`` columns: ``seq_idx`` (global sequence index in the seeded source stream) and ``pos``
-(within-sequence position). BOS + padding are dropped at extraction; every cached token is
-real content.
-
-Provenance is the canonical address: ``(seq_idx, pos)`` indexes ``sequences.safetensors`` —
-saved once per cache as ``(n_seqs, sequence_length)`` int32 of source token IDs. Token text
-is derived (look up sequences, decode); never duplicated per token.
-
-Read::
-
-    cache = Cache(path, batch_size=B)
-    for acts, seq_idx, pos in cache:
-        ...
-    seqs = cache.sequences
-
-Write::
-
-    CacheWriter(path, meta).write(source, steps=N)        # source yields (acts, seq_idx, pos)
-
-The writer holds ``buffer_size`` tokens in a shuffle buffer; once full, ``flush_size`` randomly-
-chosen tokens are written as a shard and the rest mix with new arrivals. Conservation: each
-input token appears in exactly one shard. Shards span a wide source-time window so downstream
-batches are well-mixed without per-step shuffling.
+"""Token-flat activation cache: ``(n, d_model)`` acts plus ``(seq_idx, pos)`` provenance per
+token. Source-token text lives in ``sequences.safetensors`` (loaded lazily as ``cache.sequences``).
+Writer uses a shuffle buffer with partial flush so shards span a wide source-time window —
+downstream batches are well-mixed without per-step shuffling.
 """
 import json
 import pathlib
@@ -50,7 +30,7 @@ class Cache:
 
     @property
     def sequences(self) -> torch.Tensor:
-        """``(n_seqs, sequence_length)`` int32 source token IDs. Lazy-loaded once."""
+        """Source token-id table indexed by ``(seq_idx, pos)``. Lazy-loaded once."""
         if self._sequences is None:
             with safe_open(self.path / "sequences.safetensors", framework="pt") as f:
                 self._sequences = f.get_tensor("sequences")
@@ -80,14 +60,11 @@ class Cache:
 
 @dataclass
 class CacheWriter:
-    """Streams a token source into a sharded ``Cache`` with a shuffle buffer.
-
-    Source yields ``(acts, seq_idx, pos)`` — three parallel flat tensors.
-    """
+    """Streams ``(acts, seq_idx, pos)`` from a source into shuffled shards."""
     path: pathlib.Path
     meta: dict = field(default_factory=dict)
-    buffer_size: int = 524288       # ~1 GB at d_model=1024 bf16 (2 KB/token)
-    flush_size: int = 262144        # 50% turnover per flush
+    buffer_size: int = 524288                                               # ~1 GB at d_model=1024 bf16
+    flush_size: int = 262144                                                # 50% turnover per flush
     seed: int = 0
 
     def __post_init__(self):
@@ -95,10 +72,8 @@ class CacheWriter:
         assert self.flush_size <= self.buffer_size
 
     def write(self, source, *, steps: int, sequences: list[torch.Tensor] | None = None) -> None:
-        """Stream tokens to shards, write manifest LAST. ``manifest.json`` existing means the
-        cache is complete; partial extracts leave shards but no manifest, so a re-run starts
-        fresh. ``sequences`` (optional list of per-step ``input_ids`` tensors, accumulated by
-        the source) is written to ``sequences.safetensors`` before the manifest, atomically.
+        """Manifest is written LAST so ``manifest.json`` existing = cache complete; a partial
+        extract leaves shards without a manifest, and a rerun starts fresh.
         """
         if (self.path / "manifest.json").exists():
             return

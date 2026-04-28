@@ -1,40 +1,59 @@
-// End-to-end data-contract test: validates that the rendered manifold artifacts
+// End-to-end data-contract test: validates that rendered manifold artifacts
 // load via the same JS apache-arrow runtime the dashboard uses, and that every
-// field App.svelte / Plot3D.svelte read is present and of the expected type.
+// field the components read is present and of the expected type.
 //
 //     node frontend/test/test_feather.mjs
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { strict as assert } from "node:assert";
-import { parseIPC } from "../src/lib/feather.js";
+import { parseIPC, dequantize } from "../src/lib/feather.js";
+import { BASE, NAME } from "../src/lib/data.js";
 
-const ROOT = "/home/thomas/bae/artifacts/manifolds/qwen3.5-0.8b/mixed-v2-l18-x16-b8-h30-nocenter";
+const ROOT = `/home/thomas/bae/artifacts/manifolds/${BASE}/${NAME}`;
 
 const loadFeather = (path) => parseIPC(readFileSync(path).buffer);
 const loadJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 
 const index = loadJson(join(ROOT, "index.json"));
-assert.ok(Array.isArray(index.ranked) && index.ranked.length > 0, "index.ranked");
-assert.ok(Array.isArray(index.random) && index.random.length > 0, "index.random");
-assert.ok(typeof index.scores === "object", "index.scores");
-console.log(`index.json OK: ${index.ranked.length} ranked, ${index.random.length} random`);
+for (const k of ["ranked", "random", "scores", "top_eigvals", "nnz"]) {
+  assert.ok(index[k] != null, `index.${k} missing`);
+}
+console.log(`index.json OK: ${index.ranked.length} ranked + ${index.random.length} random`);
+
+const sim = loadJson(join(ROOT, "similarity.json"));
+assert.ok(Array.isArray(sim.ids) && Array.isArray(sim.matrix), "similarity.json shape");
+assert.equal(sim.matrix.length, sim.ids.length);
+console.log(`similarity.json OK: ${sim.ids.length}×${sim.ids.length} matrix`);
 
 let checked = 0;
-for (const id of [...index.ranked, ...index.random]) {
+for (const id of [...new Set([...index.ranked, ...index.random])]) {
   const padded = String(id).padStart(5, "0");
-  const points = loadFeather(join(ROOT, `composite_${padded}.feather`));
+  const feather = loadFeather(join(ROOT, `composite_${padded}.feather`));
   const meta = loadJson(join(ROOT, `composite_${padded}.json`));
 
   for (const k of ["x", "y", "z", "intensity", "token"]) {
-    assert.ok(points[k]?.length > 0, `${padded}: missing column ${k}`);
+    assert.ok(feather[k]?.length > 0, `${padded}: missing column ${k}`);
   }
-  assert.equal(typeof points.x[0], "number", `${padded}: x not numeric`);
-  assert.equal(typeof points.token[0], "string", `${padded}: token not string`);
+  assert.ok(feather.x instanceof Int16Array, `${padded}: x is not Int16Array`);
+  assert.ok(feather.intensity instanceof Uint8Array, `${padded}: intensity is not Uint8Array`);
+  assert.ok(feather.token instanceof Uint16Array || feather.token instanceof Uint32Array,
+    `${padded}: token codes are not unsigned ints`);
 
-  for (const k of ["composite_id", "eigvals"]) {
+  for (const k of ["composite_id", "eigvals", "histogram", "vocab",
+                   "xyz_scale", "intensity_min", "intensity_max", "top"]) {
     assert.ok(meta[k] != null, `${padded}: missing meta.${k}`);
   }
   assert.equal(meta.composite_id, id, `${padded}: id mismatch`);
+  assert.ok(Array.isArray(meta.vocab) && meta.vocab.every((v) => typeof v === "string"),
+    `${padded}: vocab not array of strings`);
+  assert.ok(Array.isArray(meta.top) && meta.top[0]?.context, `${padded}: top entries malformed`);
+
+  // Round-trip via dequantize (the same path the dashboard takes).
+  const points = dequantize(feather, meta);
+  assert.equal(points.xyz.length, feather.x.length * 3);
+  assert.equal(points.tokens.length, feather.x.length);
+  assert.ok(points.tokens.every((t) => typeof t === "string"), `${padded}: dequant tokens`);
+
   checked++;
 }
-console.log(`all ${checked} composites OK — data contract holds`);
+console.log(`all ${checked} composites OK — quantized data contract holds`);

@@ -59,39 +59,75 @@ class Manifold:
                                    min(k, norms.numel()), replacement=False)
         return sample, feats[sample]
 
-    def dump(self, directory, sequences, tokenizer, composite_ids, *, k=16384, hist_bins=64):
-        """Per composite, write a feather of sampled-token coords + a JSON of population stats.
+    def dump(self, directory, sequences, tokenizer, composite_ids,
+             *, k=16384, hist_bins=64, top_k=32, context=10):
+        """Per composite, write a quantized feather + a JSON of population stats and top-K tokens.
 
-        ``sequences``: ``(n_seqs, sequence_length)`` int32 source token IDs (typically
-        ``cache.sequences``). Token text is resolved here as ``sequences[seq_idx, pos]`` →
-        tokenizer decode; nothing is duplicated per token in the cache itself.
-
-        Per-composite JSON adds a histogram of the signed activation ``h_k`` across the full
-        streamed cache pass (not the importance-sampled subset) so the dashboard can show the
-        composite's firing distribution.
+        Wire format is per-composite-quantized (int16 xyz with a single ``xyz_scale``,
+        uint8 ``intensity`` with ``[intensity_min, intensity_max]``, dictionary-encoded ``token``
+        codes into ``vocab``). Frontend dequantizes once at load. Drops ``seq_idx`` / ``pos``
+        from the wire — they're consumed here to resolve ``top`` (top-K tokens with
+        surrounding context) and the firing histogram.
         """
         directory = pathlib.Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
+        seq_len = sequences.shape[1]
+
         for idx, composite_id in enumerate(composite_ids):
             sample, feats = self._sample(idx, k)
-            seq_idx = self.seq_idx[sample].cpu()
-            pos = self.pos[sample].cpu()
-            tokens = [t.replace("Ġ", " ").replace("Ċ", " ⏎ ")
-                      for t in tokenizer.convert_ids_to_tokens(sequences[seq_idx.long(), pos.long()].tolist())]
+            seq_idx = self.seq_idx[sample].cpu().long()
+            pos = self.pos[sample].cpu().long()
+            intensity = self.intensity[sample, idx].float().cpu()
+
+            # Centre on the centroid + scale to unit max-radius so the frontend can
+            # render every composite identically with no per-load geometry math.
+            centre = feats.mean(0)
+            centred = feats - centre
+            radius = max(centred.norm(dim=-1).amax().item(), 1e-12)
+            unit = centred / radius
+            origin = (-centre / radius).cpu().tolist()                          # data zero in unit-ball coords
+            xyz_q = (unit * 32767).round().clamp(-32767, 32767).short().cpu().numpy()
+
+            i_min, i_max = intensity.amin().item(), intensity.amax().item()
+            i_range = max(i_max - i_min, 1e-12)
+            intensity_q = ((intensity - i_min) / i_range * 255).round().clamp(0, 255).to(torch.uint8).numpy()
+
+            # Dictionary-encode tokens: per-composite vocab + uint16/uint32 codes.
+            token_strings = _decode(tokenizer, sequences[seq_idx, pos].tolist())
+            vocab, codes = np.unique(token_strings, return_inverse=True)
+            codes = codes.astype(np.uint16 if len(vocab) < 65536 else np.uint32)
+
             pl.DataFrame({
-                "x": feats[:, 0].cpu(),
-                "y": feats[:, 1].cpu(),
-                "z": feats[:, 2].cpu(),
-                "intensity": self.intensity[sample, idx].float().cpu(),
-                "token": tokens,
-                "seq_idx": seq_idx,
-                "pos": pos,
+                "x": xyz_q[:, 0],
+                "y": xyz_q[:, 1],
+                "z": xyz_q[:, 2],
+                "intensity": intensity_q,
+                "token": codes,
             }).write_ipc(directory / f"composite_{composite_id:05d}.feather",
                           compat_level=pl.CompatLevel.oldest())
 
+            # Histogram across the full streamed cache (not the importance-sampled subset).
             counts, edges = torch.histogram(self.h[:, idx].cpu(), bins=hist_bins)
+
+            # Top-K tokens by intensity, each with ±context surrounding tokens.
+            full_intensity = self.intensity[:, idx].cpu()
+            top = full_intensity.topk(min(top_k, full_intensity.numel())).indices
+            top_seq = self.seq_idx[top].cpu().long().tolist()
+            top_pos = self.pos[top].cpu().long().tolist()
+            top_vals = full_intensity[top].tolist()
+            top_payload = []
+            for s, p, val in zip(top_seq, top_pos, top_vals):
+                lo, hi = max(0, p - context), min(seq_len, p + context + 1)
+                ctx = _decode(tokenizer, sequences[s, lo:hi].tolist())
+                top_payload.append({"intensity": float(val), "context": ctx, "center": int(p - lo)})
+
             (directory / f"composite_{composite_id:05d}.json").write_text(json.dumps({
                 "composite_id": int(composite_id),
                 "eigvals": self.eigvals[idx].cpu().tolist(),
                 "histogram": {"counts": counts.tolist(), "edges": edges.tolist()},
+                "vocab": vocab.tolist(),
+                "origin": origin,
+                "intensity_min": float(i_min),
+                "intensity_max": float(i_max),
+                "top": top_payload,
             }, indent=2))

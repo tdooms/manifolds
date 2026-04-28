@@ -28,11 +28,10 @@ def test_loss_finite_and_backward(autoencoder, acts, scale):
     assert all(g is not None and torch.isfinite(g).all() for g in grads)
 
 
-def test_loss_accepts_arbitrary_leading_batch_dims(autoencoder, scale, device):
-    """``loss_fn`` flattens internally so callers can pass ``(n, d)`` or ``(b1, b2, ..., n, d)``."""
-    torch.manual_seed(0)
-    flat = torch.randn(16, 64, device=device)
-    nested = flat.view(2, 8, 64)
-    l_flat, _ = autoencoder.loss_fn(flat, scale)
-    l_nested, _ = autoencoder.loss_fn(nested, scale)
-    assert torch.allclose(l_flat, l_nested, atol=1e-5)
+def test_forward_rejects_non_2d(autoencoder, device):
+    """v2 AEs require flat ``(n, d_model)`` input — token-flat cache. Higher-rank inputs
+    must fail loudly rather than silently flattening, so callers don't ship reshaping bugs."""
+    import pytest
+    nested = torch.randn(2, 8, 64, device=device)
+    with pytest.raises(AssertionError):
+        autoencoder(nested)

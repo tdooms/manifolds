@@ -6,10 +6,8 @@ from torch import Tensor
 
 
 def density(x: Float[Tensor, "... x"], dim: int = -1):
-    """Computes Hoyer's density measure (1=dense, 0=sparse) along a specified dim.
-
-    L2 is clamp_min'd so an all-zero feature reports density 0 (= maximally sparse) rather
-    than NaN — reachable when sparsifier zeros a row's D entries and L_j ⊥ R_j for that j.
+    """Hoyer density along ``dim``: 1 = dense (uniform), 0 = sparse (one-hot). L2 clamp keeps
+    all-zero features at 0 instead of NaN.
     """
     size = x.size(dim) if isinstance(dim, int) else product(x.size(d) for d in dim)
     return (x.norm(p=1, dim=dim) / x.norm(p=2, dim=dim).clamp_min(1e-10) - 1.0) / (size**0.5 - 1.0)
@@ -22,7 +20,7 @@ def tiled_product(
     tiles: int,
     inds: list,
 ):
-    """Efficient tiled evaluation of a feature-kernel product."""
+    """``xᵀ ((LLᵀ) ⊙ (RRᵀ)) x`` evaluated tile-by-tile to bound peak memory."""
     x     = x.view(*x.shape[:-1], tiles, -1)
     right = right.view(tiles, -1, right.shape[1])
     left  = left.view(tiles, -1, left.shape[1])
@@ -39,11 +37,7 @@ def tiled_masked_product(
     tiles: int,
     inds: list,
 ):
-    """Efficient tiled evaluation of a masked feature-kernel product.
-
-    Computes ``x⊤ ((LL⊤) ⊙ (RR⊤) ⊙ G) x`` where G is the per-feature
-    cumulative-prefix Gram with G[i,j] = (d - max(i,j)) / d.
-    """
+    """``xᵀ ((LLᵀ) ⊙ (RRᵀ) ⊙ G) x`` with prefix Gram ``G[i,j] = (d − max(i,j))/d``."""
     d     = right.shape[0]                              # capture before the view
     x     = x.view(*x.shape[:-1], tiles, -1)
     right = right.view(tiles, -1, right.shape[1])
@@ -63,7 +57,7 @@ def composite_kernel(
     tiles: int,
     inds: list,
 ):
-    """K = down ((LL⊤) ⊙ (RR⊤)) down⊤ via tiling. Returns (d_composites, d_composites)."""
+    """``K = D ((LLᵀ) ⊙ (RRᵀ)) Dᵀ`` — d_composites × d_composites composite kernel, tiled."""
     d_c   = down.shape[0]
     down  = down.view(d_c, tiles, -1)
     right = right.view(tiles, -1, right.shape[1])
@@ -78,7 +72,7 @@ def composite_kernel(
 
 
 def gram_block(total: int, tiles: int, i: int, j: int, dtype=torch.bfloat16, device=None):
-    """Compute a part of the lower-triangular gram matrix (L^T L)."""
+    """One ``(size, size)`` block of the cumulative-prefix Gram ``G[a,b] = (d − max(a,b))/d``."""
     assert total % tiles == 0, "Total must be divisible by tiles"
     size = total // tiles
 

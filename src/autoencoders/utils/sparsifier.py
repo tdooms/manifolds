@@ -1,23 +1,11 @@
-"""Magnitude top-k sparsity with a scheduler-style API.
-
-The kept fraction anneals ``1.0 → nnz`` over the first ``warmup`` fraction of
-training, is re-picked every step until ``finetune``, then frozen. Use
-it like an LR scheduler::
-
-    sparsifier = Sparsifier(linears, nnz=0.1, total_steps=1024)        # 10% kept by end
-    for _ in range(1024):
-        loss.backward()
-        optimizer.step()
-        sparsifier.step()
-    sparsifier.freeze()    # bake the mask into the raw weights
+"""Magnitude top-k sparsity with a scheduler-style API. Kept fraction anneals ``1.0 → nnz``
+over a ``warmup`` window, re-picks the mask every step until ``finetune``, then freezes.
 """
 import torch
 from torch import nn
 from torch.nn.utils import parametrize
 
-# Polynomial decay exponent for `keep_frac = nnz + (1-nnz)*(1-t)^POWER`. Higher = drops weights
-# faster mid-warmup, gentler landing as t → 1 (smaller |slope| near the target).
-POWER = 3.0
+POWER = 3.0                                                                 # (1-t)^POWER decay; higher = gentler landing
 
 
 def topk_mask(w, k):
@@ -53,7 +41,7 @@ class Sparsifier:
 
     @property
     def nnz(self) -> float:
-        """Current fraction of weights kept by the first parametrized mask, in [0, 1]. 1.0 when off."""
+        """Live fraction of weights kept; 1.0 when sparsifier is off."""
         return self.items[0][1].float().mean().item() if self.items else 1.0
 
     @torch.no_grad()
@@ -68,6 +56,6 @@ class Sparsifier:
             mask.copy_(self.mask_fn(w, k))
 
     def freeze(self):
-        """Bake the mask into the raw weights; drop the parametrizations."""
+        """Bake the mask into the raw weight; drop the parametrization wrapper."""
         for lin, *_ in self.items:
             parametrize.remove_parametrizations(lin, "weight", leave_parametrized=True)

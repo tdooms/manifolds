@@ -80,18 +80,32 @@ def main(cfg: DictConfig) -> None:
         inds = down[k].abs().argsort(descending=True)[:nnz_per[k].item()]
         sym = einsum(down[k, inds], left[inds], right[inds], "n, n a, n b -> a b")
         forms.append(0.5 * (sym + sym.T))
+    forms_stack = torch.stack(forms)
 
-    m = Manifold(ae, cache, torch.stack(forms), steps=STEPS)
+    m = Manifold(ae, cache, forms_stack, steps=STEPS)
     print(f"streamed cache, {m.intensity.shape[0]:,} valid tokens   cum {time.time()-t0:.1f}s", flush=True)
 
     out = MANIFOLDS / base / ae.config.name
     m.dump(out, cache.sequences, tokenizer, composite_ids)
+
+    # Composite-composite similarity for the dashboard heatmap (Frobenius cosine on B_k).
+    flat = forms_stack.flatten(1)
+    norms = flat.norm(dim=-1).clamp_min(1e-10)
+    similarity = (flat @ flat.T) / (norms[:, None] * norms[None, :])
+    (out / "similarity.json").write_text(json.dumps({
+        "ids": composite_ids,
+        "matrix": similarity.cpu().tolist(),
+    }, indent=2))
+
+    top_eigvals = m.eigvals.abs().amax(dim=-1).cpu().tolist()
     (out / "index.json").write_text(json.dumps({
         "model_name": cfg.model_name,
         "autoencoder": ae.config.name,
         "ranked": ranked,
         "random": rand,
         "scores": {int(k): float(score[k]) for k in composite_ids},
+        "top_eigvals": {int(cid): float(top_eigvals[i]) for i, cid in enumerate(composite_ids)},
+        "nnz": {int(cid): int(nnz_per[cid].item()) for cid in composite_ids},
     }, indent=2))
     print(f"done   wrote {len(composite_ids)} composites to {out}   total {time.time()-t0:.1f}s", flush=True)
 

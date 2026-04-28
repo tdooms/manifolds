@@ -1,15 +1,11 @@
 """Populate the activation cache from the base model.
 
-    uv run extract                           # uses defaults from train.yaml
+    uv run extract                           # defaults from train.yaml
     uv run extract steps=8192                # extract more
 
-Output: ``ACTIVATIONS / <base>-l<NN>-<target>/{manifest.json, shard_NNNN.safetensors,
-sequences.safetensors}``. The path is derived from ``cfg.model_name`` + ``cfg.hook_layer``
-+ ``cfg.hook_target``.
-
-Per-shard storage is token-flat (BOS + padding dropped at write time). ``sequences`` is the
-full ``(n_seqs, sequence_length)`` source-token table; combined with ``(seq_idx, pos)`` per
-cached token, every activation can be retraced to its exact source row + column.
+Writes ``ACTIVATIONS / <base>-l<NN>-<target>/{shard_*, sequences, manifest}.``  Token-flat:
+BOS + padding dropped at write time; ``(seq_idx, pos)`` per token plus the seeded sequences
+table give full provenance back to the source corpus.
 """
 import hydra
 import torch

@@ -1,3 +1,5 @@
+"""``Config`` (training hyperparameters → derived dims + canonical model name) and
+``Autoencoder`` (registry-aware ABC with save/load + canonicalize)."""
 import json
 import math
 import pathlib
@@ -14,19 +16,20 @@ from autoencoders.paths import WEIGHTS
 
 
 class Config:
+    """Hyperparameters defining an AE; derives ``d_features``/``d_composites`` and canonical ``name``."""
     def __init__(
         self,
-        d_model: int,                       # Model dimension at the hook point
-        layer: int,                         # Layer hooked
-        kind: str,                          # AE kind (e.g. "mixed", "vanilla")
-        expansion: int = 4,                 # d_features = d_model * expansion
-        bottleneck: int = 2,                # d_composites = d_model * bottleneck (Mixed/Combined only)
-        hoyer: float = 0.0,                 # Weight on the Hoyer regulariser
-        hook_target: str = "mlp",           # Sub-module hooked ("mlp" or "layer")
-        version: int = 2,                   # AE version (v2 is canonical)
-        tags: tuple[str, ...] = (),         # Tags appended to the saved-model name
-        tiles: int | None = None,           # Tile count for tiled bilinear products; None = ceil(d_features/4096)
-        k: int | None = None,               # TopK SAE: features kept per token
+        d_model: int,                       # hook-point dimension
+        layer: int,                         # hooked layer index
+        kind: str,                          # AE kind ("mixed", "vanilla", ...)
+        expansion: int = 4,                 # d_features = d_model · expansion
+        bottleneck: int = 2,                # d_composites = d_model · bottleneck (Mixed/Combined only)
+        hoyer: float = 0.0,                 # Hoyer regulariser weight
+        hook_target: str = "mlp",           # "mlp" (post-attn residual) or "layer" (pre-block)
+        version: int = 2,                   # canonical = 2
+        tags: tuple[str, ...] = (),         # extra suffixes on the saved-model name
+        tiles: int | None = None,           # tiled bilinear product tile count; None = ceil(d_features/4096)
+        k: int | None = None,               # TopK SAE: kept features per token
     ):
         self.d_model = d_model
         self.layer = layer
@@ -50,12 +53,11 @@ class Config:
 
     @property
     def name(self):
-        # Hoyer suffix uses a 4-significant-figure repr so coefficient sweeps don't collide on
-        # the saved-folder name (0.001 ≠ 0.005 ≠ 0.01 — a previous int(*100) collapsed all three).
+        """Canonical save-folder name. Hoyer uses ``:g`` so sweep values don't collide."""
         version = [f"v{self.version}"] if self.version > 0 else []
         bottleneck = [f"b{self.bottleneck}"] if self.kind in ("mixed", "combined") else []
         topk = [f"k{self.k}"] if self.kind == "topk" else []
-        hoyer = f"h{self.hoyer:g}".replace(".", "p")                        # e.g. 0.001 → "h0p001"
+        hoyer = f"h{self.hoyer:g}".replace(".", "p")                        # 0.001 → "h0p001"
         return "-".join([
             self.kind, *version,
             f"l{self.layer:02d}", f"x{self.expansion}", *bottleneck, *topk, hoyer,
@@ -66,7 +68,7 @@ class Config:
         return self.__dict__.__str__()
 
 class Autoencoder(nn.Module):
-    """A sparse tensor network autoencoder class."""
+    """Registry-aware AE base; subclasses register via ``kind`` + ``version`` keyword args."""
     _subclasses = {}
 
     def __init_subclass__(cls, *, kind: str, version: int, **kwargs):
@@ -79,33 +81,27 @@ class Autoencoder(nn.Module):
 
     @property
     def sparsify(self) -> list:
-        """Linear layers the sparsifier should manage. Empty when the AE has no bottleneck."""
+        """Linear layers exposed to the Sparsifier; empty for AEs without a D bottleneck."""
         return []
 
     @torch.no_grad()
     def canonicalize(self):
-        """Push per-feature L/R row norms into D's columns; pin sign so ⟨L̂_j, R̂_j⟩ ≥ 0.
-
-        Pure gauge transformation — preserves forward, loss, and form B_k. After this call
-        ``‖L_j‖ = ‖R_j‖ = 1`` for all j, and D's columns carry the canonical scale (= D̃ in
-        the analysis). Mutates ``down.original`` if the sparsifier has parametrised
-        ``down.weight``. No-op for AEs without a bottleneck.
+        """Gauge fix: ``‖L_j‖ = ‖R_j‖ = 1`` and ``⟨L_j, R_j⟩ ≥ 0``; the absorbed scale moves into D.
+        Forward, loss, and B_k are invariant. No-op for AEs without a bottleneck (D).
         """
         if not self.sparsify:
             return
         [down] = self.sparsify
-        sl = self.left.weight.norm(dim=1, keepdim=True).clamp_min(1e-30)
-        sr = self.right.weight.norm(dim=1, keepdim=True).clamp_min(1e-30)
-        self.left.weight.div_(sl)
-        self.right.weight.div_(sr)
-        s = (sl * sr).squeeze()
-        weight = down.parametrizations.weight.original if is_parametrized(down, "weight") else down.weight
-        weight.mul_(s.to(weight))
+        L, R = self.left.weight, self.right.weight
+        nl = L.norm(dim=1, keepdim=True).clamp_min(1e-30)
+        nr = R.norm(dim=1, keepdim=True).clamp_min(1e-30)
+        sign = (L * R).sum(-1, keepdim=True).sign()
+        sign[sign == 0] = 1                                                 # exactly-orthogonal feature: keep R as-is
 
-        sign = (self.left.weight * self.right.weight).sum(-1).sign()
-        sign[sign == 0] = 1                                                         # untouched if exactly orthogonal
-        self.right.weight.mul_(sign.unsqueeze(-1))
-        weight.mul_(sign.to(weight))
+        L.div_(nl)
+        R.div_(nr).mul_(sign)
+        raw = down.parametrizations.weight.original if is_parametrized(down, "weight") else down.weight
+        raw.mul_((nl * nr * sign).flatten().to(raw))
 
     def _like(self):
         return dict(device=next(self.parameters()).device, dtype=next(self.parameters()).dtype)
@@ -128,7 +124,7 @@ class Autoencoder(nn.Module):
     @staticmethod
     def load(base: str, kind: str, layer: int, expansion: int,
              version: int = 2, hoyer: float = 0.0, bottleneck: int = 2, tags: tuple = (), hf: bool = False):
-        """Load an autoencoder from HuggingFace ``hf = True`` or local storage ``hf = False``."""
+        """Load from HF (``hf=True``) or local ``WEIGHTS/<base>/<name>/``."""
         base = base.lower().split('/')[-1]
         name = Config(kind=kind, version=version, layer=layer, expansion=expansion,
                       bottleneck=bottleneck, hoyer=hoyer, tags=list(tags), d_model=0).name
@@ -143,9 +139,8 @@ class Autoencoder(nn.Module):
         config = Config(**json.loads(pathlib.Path(config_path).read_text()))
         autoencoder = Autoencoder._subclasses[(kind, version)](config)
 
-        # ``strict=False`` lets old checkpoints load when the AE class has gained parameters
-        # (e.g. ``offset`` was added to Mixed mid-project). New params keep their init values.
-        # We surface missing/unexpected keys so silent shape-mismatches are visible.
+        # strict=False lets older checkpoints load when the class gained parameters; missing
+        # keys keep their init values. Surfaced so silent shape-mismatches don't go unnoticed.
         missing, unexpected = load_model(autoencoder, str(model_path), strict=False)
         if missing or unexpected:
             print(f"[Autoencoder.load] {name}: missing={missing} unexpected={unexpected}", flush=True)

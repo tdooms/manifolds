@@ -1,9 +1,5 @@
-"""Standard top-k sparse autoencoder.
-
-Encodes ``x → W_enc x → TopK → W_dec → x̂``. Reconstructs the activation directly
-(vector recon), not the outer product ``x ⊗ x`` like the BAE family. Loss is per-token
-cosine-sim distance ``‖x̂ − x‖² / ‖x‖²`` ∈ [0, 1]; sparsity is enforced by the hard
-top-k inside the encoder, no Hoyer penalty, no external Sparsifier.
+"""Standard top-k sparse autoencoder. Vector reconstruction (not outer-product), hard top-k
+inside the encoder. No external Sparsifier, no Hoyer penalty in the loss — kept as a baseline.
 """
 import torch
 from torch import nn
@@ -20,7 +16,7 @@ class TopK(Autoencoder, kind="topk", version=2):
         self.decoder = nn.Linear(config.d_features, config.d_model, bias=False)
         torch.nn.init.orthogonal_(self.encoder.weight)
         with torch.no_grad():
-            self.decoder.weight.copy_(self.encoder.weight.T)                    # tied init
+            self.decoder.weight.copy_(self.encoder.weight.T)                # tied init
 
     @staticmethod
     def from_config(**kwargs):
@@ -36,16 +32,16 @@ class TopK(Autoencoder, kind="topk", version=2):
         return f
 
     def forward(self, x):
+        assert x.dim() == 2, "TopK expects flat (n, d_model)"
         return self._topk(self.encoder(x))
 
     @torch.compile(fullgraph=True)
     def loss_fn(self, x, scale):
-        x = x.flatten(0, -2)
+        assert x.dim() == 2, "TopK.loss_fn expects flat (n, d_model)"
         f = self._topk(self.encoder(x))
         recon = self.decoder(f)
 
-        # Per-token cosine-sim distance ‖x̂ − x‖² / ‖x‖² ∈ [0, 1].
         target = x.square().sum(-1)
         error = ((recon - x).square().sum(-1) / target.clamp_min(1e-6)).mean()
-        dens = density(f, dim=0).mean()                                     # per-feature firing rate across batch
+        dens = density(f, dim=0).mean()
         return error, {"train/mse": error, "train/hoyer": dens}
