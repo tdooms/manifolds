@@ -1,104 +1,120 @@
-"""Cache + CacheWriter roundtrip + manifest validation."""
+"""Cache + CacheWriter: token-flat shards, shuffle-buffer conservation, manifest validation."""
 import json
 
 import pytest
 import torch
+from safetensors import safe_open
 
 from autoencoders.utils.cache import Cache, CacheWriter
 
 
-class FakeBase:
-    """Yields deterministic (acts, {'input_ids','attention_mask'}) per build-step."""
-    def __init__(self, n_steps: int, batch: int = 2, seq: int = 4, dim: int = 8):
-        self.n_steps, self.batch, self.seq, self.dim = n_steps, batch, seq, dim
+class FakeSource:
+    """Yields ``(acts, seq_idx, pos)`` per build-step. ``(seq_idx, pos)`` is unique per token,
+    so set-equality on the pair verifies conservation across shuffle."""
+    def __init__(self, n_steps: int, batch: int = 4, dim: int = 8):
+        self.n_steps, self.batch, self.dim = n_steps, batch, dim
 
     def __iter__(self):
         for i in range(self.n_steps):
-            yield (
-                torch.full((self.batch, self.seq, self.dim), float(i)),
-                {"input_ids": torch.full((self.batch, self.seq), 1000 + i, dtype=torch.int64),
-                 "attention_mask": torch.full((self.batch, self.seq), i % 2, dtype=torch.int64)},
-            )
+            yield (torch.full((self.batch, self.dim), float(i)),
+                   torch.full((self.batch,), i, dtype=torch.int64),
+                   torch.arange(self.batch, dtype=torch.int64))
+
+    @property
+    def total_tokens(self):
+        return self.n_steps * self.batch
 
 
-class Exploding:
-    def __iter__(self):
-        raise AssertionError("base must not be iterated")
+META = {"model_name": "fake", "hook_layer": 0, "hook_target": "mlp", "batch_size": 4}
 
 
-META = {"model_name": "fake", "hook_layer": 0, "hook_target": "mlp", "batch_size": 2}
+def _read_provenance(path):
+    seen = set()
+    for shard in sorted(path.glob("shard_*.safetensors")):
+        with safe_open(shard, framework="pt") as s:
+            seen.update(zip(s.get_tensor("seq_idx").tolist(), s.get_tensor("pos").tolist()))
+    return seen
 
 
-@pytest.mark.parametrize("steps,shard_size", [(8, 4), (10, 4), (3, 4), (16, 4)])
-def test_build_then_read_roundtrip(tmp_path, steps, shard_size):
-    """Cache yields one (batch, seq, *) tensor per build-step, in order."""
-    base = FakeBase(steps)
-    CacheWriter(tmp_path, meta=META, shard_size=shard_size).write(base, steps=steps)
+def test_conservation(tmp_path):
+    """Every (seq_idx, pos) from the source appears in exactly one shard."""
+    src = FakeSource(n_steps=20, batch=4)
+    CacheWriter(tmp_path, meta=META, buffer_size=16, flush_size=8).write(src, steps=20)
 
-    collected = list(Cache(tmp_path))
-    assert len(collected) == steps
-    for i, (acts, batch) in enumerate(collected):
-        assert acts.shape == (base.batch, base.seq, base.dim)
-        assert torch.equal(acts, torch.full_like(acts, float(i)))
-        assert torch.equal(batch["input_ids"], torch.full_like(batch["input_ids"], 1000 + i))
-        # BOS-sink at pos 0 is zeroed at build-time; the rest carries the original (i % 2) value.
-        assert torch.equal(batch["attention_mask"][:, 0], torch.zeros_like(batch["attention_mask"][:, 0]))
-        assert torch.equal(batch["attention_mask"][:, 1:], torch.full_like(batch["attention_mask"][:, 1:], i % 2))
+    expected = {(i, j) for i in range(src.n_steps) for j in range(src.batch)}
+    assert _read_provenance(tmp_path) == expected
 
+
+def test_shuffle_is_nontrivial(tmp_path):
+    """With a buffer that fills mid-stream, output order is not the input order."""
+    src = FakeSource(n_steps=20, batch=4)
+    CacheWriter(tmp_path, meta=META, buffer_size=16, flush_size=8, seed=0).write(src, steps=20)
+
+    # Concatenated acts in shard-order; should not equal arrival-order [0,0,0,0, 1,1,1,1, ...].
+    out = []
+    for shard in sorted(tmp_path.glob("shard_*.safetensors")):
+        with safe_open(shard, framework="pt") as s:
+            out.append(s.get_tensor("acts")[:, 0])
+    out = torch.cat(out).tolist()
+    arrival = [float(i) for i in range(src.n_steps) for _ in range(src.batch)]
+    assert out != arrival
+
+
+def test_seed_reproducible(tmp_path):
+    """Same seed ⇒ identical shard layout (same shuffle realisation)."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    CacheWriter(a, meta=META, buffer_size=16, flush_size=8, seed=42).write(FakeSource(20), steps=20)
+    CacheWriter(b, meta=META, buffer_size=16, flush_size=8, seed=42).write(FakeSource(20), steps=20)
+    for sa, sb in zip(sorted(a.glob("shard_*.safetensors")), sorted(b.glob("shard_*.safetensors"))):
+        with safe_open(sa, framework="pt") as fa, safe_open(sb, framework="pt") as fb:
+            for k in ("acts", "seq_idx", "pos"):
+                assert torch.equal(fa.get_tensor(k), fb.get_tensor(k))
+
+
+def test_manifest_records_total_tokens_and_seed(tmp_path):
+    src = FakeSource(n_steps=8, batch=4)
+    CacheWriter(tmp_path, meta=META, buffer_size=16, flush_size=8, seed=7).write(src, steps=8)
     manifest = json.loads((tmp_path / "manifest.json").read_text())
-    assert manifest["total_steps"] == steps and manifest["shard_size"] == shard_size
+    assert manifest["total_tokens"] == src.total_tokens
+    assert manifest["seed"] == 7
+    assert manifest["buffer_size"] == 16
+    assert manifest["flush_size"] == 8
 
 
-def test_iter_zeros_bos_sink(tmp_path):
-    """BOS-sink at column 0 of every yielded attention_mask is zero."""
-    CacheWriter(tmp_path, meta=META, shard_size=4).write(FakeBase(2), steps=2)
-    for _, batch in Cache(tmp_path):
-        assert torch.all(batch["attention_mask"][:, 0] == 0)
-
-
-def test_mu_in_manifest(tmp_path):
-    """``mu`` is written to the manifest and matches the streaming centroid over masked tokens."""
-    CacheWriter(tmp_path, meta=META, shard_size=4).write(FakeBase(4), steps=4)
-    mu = torch.tensor(json.loads((tmp_path / "manifest.json").read_text())["mu"])
-    # FakeBase: only odd-indexed steps have mask=1; their acts are constant float(i) over (batch, seq, dim).
-    # After zeroing col 0: (seq-1)*batch tokens per odd step contribute float(i)·ones(dim).
-    # Mean over 1+3 = 2.0 per dim.
-    assert torch.allclose(mu, torch.full((8,), 2.0))
+def test_iter_yields_3_tuple(tmp_path):
+    """Reader yields (acts, seq_idx, pos), each parallel along dim 0."""
+    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(FakeSource(8), steps=8)
+    batches = list(Cache(tmp_path, batch_size=4))
+    for a, s, p in batches:
+        assert a.shape == (4, 8) and s.shape == p.shape == (4,)
+    n_yielded = sum(a.shape[0] for a, *_ in batches)
+    assert n_yielded == 32 - (32 % 4)
 
 
 def test_iter_without_cache_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
-        list(Cache(tmp_path))
+        list(Cache(tmp_path, batch_size=2))
 
 
 def test_build_skips_when_manifest_exists(tmp_path):
-    """Idempotent: a second ``write`` must not iterate the source."""
-    CacheWriter(tmp_path, meta=META, shard_size=4).write(FakeBase(4), steps=4)
-    CacheWriter(tmp_path, meta=META, shard_size=4).write(Exploding(), steps=4)
+    class Exploding:
+        def __iter__(self): raise AssertionError("source must not be iterated")
+    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(FakeSource(4), steps=4)
+    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(Exploding(), steps=4)
 
 
 def test_validates_manifest_fields(tmp_path):
-    """Mismatched model_name / layer / hook_target raise on iter."""
-    CacheWriter(tmp_path, meta=META, shard_size=4).write(FakeBase(4), steps=4)
-
-    list(Cache(tmp_path, model_name="fake", layer=0, hook_target="mlp"))            # all match — fine
+    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(FakeSource(4), steps=4)
+    list(Cache(tmp_path, batch_size=4, model_name="fake", layer=0, hook_target="mlp"))
     with pytest.raises(RuntimeError, match="model_name"):
-        list(Cache(tmp_path, model_name="other"))
+        list(Cache(tmp_path, batch_size=4, model_name="other"))
     with pytest.raises(RuntimeError, match="hook_layer"):
-        list(Cache(tmp_path, layer=99))
+        list(Cache(tmp_path, batch_size=4, layer=99))
     with pytest.raises(RuntimeError, match="hook_target"):
-        list(Cache(tmp_path, hook_target="layer"))
+        list(Cache(tmp_path, batch_size=4, hook_target="layer"))
 
 
-@pytest.mark.parametrize("read_bs,expected_steps", [(2, 8), (4, 4), (8, 2), (1, 16), (3, 5)])
-def test_iter_rebatches_to_requested_batch_size(tmp_path, read_bs, expected_steps):
-    """``batch_size`` rebatches across consecutive build-steps; partial trailing batch is dropped."""
-    base = FakeBase(8)                                                          # batch=2, 8 steps → 16 sequences
-    CacheWriter(tmp_path, meta=META, shard_size=4).write(base, steps=8)
-
-    yields = list(Cache(tmp_path, batch_size=read_bs))
-    assert len(yields) == expected_steps
-    for acts, batch in yields:
-        assert acts.shape == (read_bs, base.seq, base.dim)
-        assert batch["input_ids"].shape == (read_bs, base.seq)
-        assert batch["attention_mask"].shape == (read_bs, base.seq)
+def test_validation_skips_silently_when_field_is_none(tmp_path):
+    """``Cache(path)`` with all match-fields = None skips validation. Documents the contract."""
+    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(FakeSource(4), steps=4)
+    list(Cache(tmp_path, batch_size=4))                                     # no raise

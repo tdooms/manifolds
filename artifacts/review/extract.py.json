@@ -1,0 +1,28 @@
+[
+  {
+    "cycle": 0,
+    "ts": "2026-04-28T11:49:08.325190+00:00",
+    "phase": "revert",
+    "rate": {
+      "score": 8,
+      "praise": "Tight pipeline with zero defensive cruft \u2014 dataloader, hook, mask, yield, write, done.",
+      "cuts": [
+        {
+          "location": "line 44",
+          "issue": "Inline comment `# accumulates the full source` is pure WHAT \u2014 the name `sequences` already says it.",
+          "fix": "Delete the comment."
+        },
+        {
+          "location": "lines 57-58",
+          "issue": "`seq_idx` and `pos` are constructed by hand via `.expand(b, t)` when `torch.meshgrid` or broadcasting makes the intent cleaner.",
+          "fix": "`seq_idx = (torch.arange(b, device=hooked.device) + seq_offset).unsqueeze(1).expand(b, t)` is the same; but honestly both dims are just a `torch.broadcast_to` call away \u2014 let meshgrid or einops handle it."
+        },
+        {
+          "location": "line 51",
+          "issue": "Re-assigning `batch` shadows the loop variable, which obscures the dataflow for no saved lines.",
+          "fix": "`inputs = {k: v.to(hooked.device, non_blocking=True) for k, v in batch.items()}` then use `inputs` throughout."
+        }
+      ]
+    }
+  }
+]

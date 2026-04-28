@@ -43,21 +43,24 @@ class Mixed(Autoencoder, kind="mixed", version=2):
         return [self.down]
 
     def network(self, mod="inp"):
+        """Tensor-network factorisation of B_k = Σⱼ D[k,j]·(lⱼrⱼᵀ + rⱼlⱼᵀ)/2 via polarisation:
+        ``2·sym(l,r) = ((l+r)(l+r)ᵀ − (l−r)(l−r)ᵀ)/2``. Open indices: ``h:{mod}`` (composite
+        axis) and ``i:0``, ``i:1`` (two d_model legs). Used downstream for cross-AE similarity.
+        """
         u = torch.stack([self.left.weight + self.right.weight, self.left.weight - self.right.weight], dim=0)
         return (
             Tensor(u, inds=[f"s:{mod}", f"f:{mod}", "i:0"], tags=["U"])
             & Tensor(u, inds=[f"s:{mod}", f"f:{mod}", "i:1"], tags=["U"])
+            & Tensor(self.down.weight, inds=[f"h:{mod}", f"f:{mod}"], tags=["D"])
             & Tensor(torch.tensor([1, -1], **self._like()) / 4.0, inds=[f"s:{mod}"], tags=["S"])
         )
 
     def forward(self, x):
-        x = self.preprocess(x)
         return self.left(x) * self.right(x)
 
     @torch.compile(fullgraph=True)
-    def loss_fn(self, x, mask, scale):
-        x = self.preprocess(x).flatten(0, -2)
-
+    def loss_fn(self, x, scale):
+        x = x.flatten(0, -2)                                                # collapse arbitrary leading batch dims
         f = self.left(x) * self.right(x)
         h = self.down(f)
         g = h @ self.down.weight
@@ -65,10 +68,10 @@ class Mixed(Autoencoder, kind="mixed", version=2):
         # Per-token cosine-sim distance: ‖recon − xxᵀ‖² / ‖xxᵀ‖²  ∈ [0, 1].
         recon_sq = tiled_product(g, self.left.weight, self.right.weight, self.tiles, self.inds)
         cross = h.square().sum(-1)
-        target = x.square().sum(-1).square()  # ‖xxᵀ‖² = ‖x‖⁴ per token
+        target = x.square().sum(-1).square()                                # ‖xxᵀ‖² = ‖x‖⁴ per token
+        error = ((recon_sq - 2 * cross + target) / target).mean()
 
-        error = ((recon_sq - 2 * cross + target) / target.clamp_min(1e-6) * mask.flatten()).sum() / mask.sum()
         # Translation-invariant Hoyer with mean(d^p) aggregation — see HOYER_POWER docstring.
         d = density(h + self.offset, dim=0)
-        dens = d.pow(HOYER_POWER).mean()
-        return error + scale * self.config.hoyer * dens, {"train/mse": error, "train/hoyer": d.mean()}
+        return error + scale * self.config.hoyer * d.pow(HOYER_POWER).mean(), \
+               {"train/mse": error, "train/hoyer": d.mean()}

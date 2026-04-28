@@ -10,12 +10,7 @@ def device():
 @pytest.fixture
 def acts(device):
     torch.manual_seed(0)
-    return torch.randn(2, 8, 64, device=device)
-
-
-@pytest.fixture
-def mask(device):
-    return torch.ones(2, 8, device=device)
+    return torch.randn(16, 64, device=device)                               # (n_tokens, d_model)
 
 
 @pytest.fixture

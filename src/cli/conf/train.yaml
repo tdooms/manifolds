@@ -1,7 +1,7 @@
 defaults:
   - _self_
 
-model_name: Qwen/Qwen3-0.6B
+model_name: Qwen/Qwen3.5-0.8B
 hook_layer: 18
 hook_target: mlp          # 'layer' (residual stream input) or 'mlp' (mlp input)
 
@@ -23,6 +23,7 @@ data:
 steps: 1024
 warmup_steps: 256
 muon_lr: 0.03
+seed: 0                   # streaming dataset shuffle + cache shuffle buffer
 
 sparsifier:
   nnz: 1.0                # fraction of D weights kept (final target after warmup); 1.0 = off

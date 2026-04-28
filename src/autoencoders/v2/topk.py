@@ -36,17 +36,16 @@ class TopK(Autoencoder, kind="topk", version=2):
         return f
 
     def forward(self, x):
-        return self._topk(self.encoder(self.preprocess(x)))
+        return self._topk(self.encoder(x))
 
     @torch.compile(fullgraph=True)
-    def loss_fn(self, x, mask, scale):
-        x = self.preprocess(x).flatten(0, -2)
+    def loss_fn(self, x, scale):
+        x = x.flatten(0, -2)
         f = self._topk(self.encoder(x))
         recon = self.decoder(f)
 
         # Per-token cosine-sim distance ‖x̂ − x‖² / ‖x‖² ∈ [0, 1].
         target = x.square().sum(-1)
-        error = ((recon - x).square().sum(-1) / target.clamp_min(1e-6) * mask.flatten()).sum() / mask.sum()
-        # Reported for the progress bar; top-k makes the actual sparsity hard.
-        dens = density(f, dim=-1).mean()
+        error = ((recon - x).square().sum(-1) / target).mean()
+        dens = density(f, dim=0).mean()                                     # per-feature firing rate across batch
         return error, {"train/mse": error, "train/hoyer": dens}

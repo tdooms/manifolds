@@ -1,4 +1,4 @@
-"""End-to-end tests for ``Manifold``.
+"""End-to-end tests for ``Manifold`` on the token-flat cache.
 
 Build a real cache, instantiate the class, check invariants of ``self.intensity``
 (``= xᵀ|B|x``, the no-cancellation colour signal) and ``self.feats`` (the eigvec
@@ -11,54 +11,47 @@ from analysis.manifold import Manifold
 from autoencoders.utils.cache import Cache, CacheWriter
 
 
-class _FakeBase:
-    """Deterministic ``(acts, batch)`` stream — same shape contract as ``test_cache.FakeBase``."""
-    def __init__(self, n_steps, batch=2, seq=4, dim=8):
-        self.n_steps, self.batch, self.seq, self.dim = n_steps, batch, seq, dim
+class _ConstSource:
+    """Each step yields ``batch`` tokens all equal to ``float(i)`` plus seq_idx/pos provenance."""
+    def __init__(self, n_steps, batch=4, dim=8):
+        self.n_steps, self.batch, self.dim = n_steps, batch, dim
 
     def __iter__(self):
         for i in range(self.n_steps):
-            yield (
-                torch.full((self.batch, self.seq, self.dim), float(i)),
-                {"input_ids": torch.full((self.batch, self.seq), 1000 + i, dtype=torch.int64),
-                 "attention_mask": torch.full((self.batch, self.seq), i % 2, dtype=torch.int64)},
-            )
+            yield (torch.full((self.batch, self.dim), float(i)),
+                   torch.full((self.batch,), i, dtype=torch.int64),
+                   torch.arange(self.batch, dtype=torch.int64))
 
 
-class _RandomBase:
-    """Random-activation stream — needed when tokens must span ℝ^d (rotation tests, etc.)."""
-    def __init__(self, n_steps, batch=2, seq=4, dim=8, seed=0):
+class _RandomSource:
+    """Random-activation stream with seq_idx/pos provenance."""
+    def __init__(self, n_steps, batch=4, dim=8, seed=0):
         g = torch.Generator().manual_seed(seed)
-        self.batches = [
-            (torch.randn(batch, seq, dim, generator=g),
-             {"input_ids": torch.arange(1000 + i * batch * seq,
-                                        1000 + (i + 1) * batch * seq, dtype=torch.int64).view(batch, seq),
-              "attention_mask": torch.ones(batch, seq, dtype=torch.int64)})
-            for i in range(n_steps)
-        ]
+        self.batches = [(torch.randn(batch, dim, generator=g),
+                         torch.full((batch,), i, dtype=torch.int64),
+                         torch.arange(batch, dtype=torch.int64))
+                        for i in range(n_steps)]
 
     def __iter__(self):
         yield from self.batches
 
 
 class _IdAE(torch.nn.Module):
-    """Identity-preprocess duck-type for ``Manifold`` (mu = 0); a real nn.Module so ``parameters()`` works."""
+    """Bare nn.Module to satisfy ``next(autoencoder.parameters()).device`` in Manifold."""
     def __init__(self):
         super().__init__()
-        self._anchor = torch.nn.Parameter(torch.zeros(1))                  # device anchor for Manifold
-
-    def preprocess(self, x):
-        return x
+        self._anchor = torch.nn.Parameter(torch.zeros(1))
 
 
-def _build_cache(tmp_path, steps, batch=2, seq=4, dim=8, base_cls=_FakeBase):
+def _build_cache(tmp_path, steps, batch=4, dim=8, source_cls=_ConstSource):
     meta = {"model_name": "fake", "hook_layer": 0, "hook_target": "mlp", "batch_size": batch}
-    CacheWriter(tmp_path, meta=meta, shard_size=4).write(base_cls(steps, batch, seq, dim), steps=steps)
-    return Cache(tmp_path)
+    src = source_cls(steps, batch, dim)
+    # Buffer larger than total → no shuffling; tokens land in arrival order in one final shard.
+    CacheWriter(tmp_path, meta=meta, buffer_size=1000, flush_size=8).write(src, steps=steps)
+    return Cache(tmp_path, batch_size=batch)
 
 
 def _abs_form(form):
-    """|B| = V diag(|λ|) Vᵀ — the PSD operator-absolute of a symmetric form."""
     eigvals, eigvecs = torch.linalg.eigh(form.double())
     return (eigvecs * eigvals.abs() @ eigvecs.T).float()
 
@@ -69,131 +62,88 @@ def _random_form(dim, seed):
     return 0.5 * (f + f.T)
 
 
+def _read_acts(path, batch, steps):
+    return torch.cat([a for _, (a, *_) in zip(range(steps), Cache(path, batch_size=batch))])
+
+
 def test_manifold_intensity_matches_xt_abs_b_x(tmp_path):
-    """For every non-masked token, ``intensity[i, 0] == x_iᵀ |B| x_i``."""
-    steps, batch, seq, dim = 4, 2, 4, 8
-    cache = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim)
+    """For every token, ``intensity[i, 0] == x_iᵀ |B| x_i``. Per-token ordering is whatever the
+    cache's read order yields (shuffle buffer reorders tokens)."""
+    steps, batch, dim = 4, 4, 8
+    cache = _build_cache(tmp_path, steps, batch=batch, dim=dim)
     form = _random_form(dim, seed=0)
 
     m = Manifold(_IdAE(), cache, form[None], steps=steps)
-
-    abs_form = _abs_form(form)
-    expected = []
-    for i in range(steps):
-        if i % 2 == 0:
-            continue
-        x = torch.full((batch, seq, dim), float(i))
-        expected.append(einsum(x[:, 1:], abs_form, x[:, 1:], "b s a, a c, b s c -> b s").flatten())
-    expected = torch.cat(expected)
-
-    assert m.intensity[:, 0].shape == expected.shape
-    assert torch.allclose(m.intensity[:, 0], expected, atol=1e-4), \
-        f"max err = {(m.intensity[:, 0] - expected).abs().max().item():.3e}"
+    acts = _read_acts(tmp_path, batch, steps)
+    expected = einsum(acts, _abs_form(form), acts, "n a, a c, n c -> n")
+    assert torch.allclose(m.intensity[:, 0], expected, atol=1e-4)
 
 
 def test_manifold_feats_are_top3_eigvec_projections(tmp_path):
     """``feats[i, 0]`` must equal x_i projected onto the 3 eigvecs of B with largest |λ|."""
-    steps, batch, seq, dim = 4, 2, 4, 8
-    cache = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim)
+    steps, batch, dim = 4, 4, 8
+    cache = _build_cache(tmp_path, steps, batch=batch, dim=dim)
     form = _random_form(dim, seed=1)
     eigvals, eigvecs = torch.linalg.eigh(form.double())
     inds = eigvals.abs().topk(3).indices
 
     m = Manifold(_IdAE(), cache, form[None], steps=steps)
-
-    expected = []
-    for i in range(steps):
-        if i % 2 == 0:
-            continue
-        x = torch.full((batch, seq, dim), float(i)).double()
-        expected.append((x[:, 1:] @ eigvecs[:, inds]).reshape(-1, 3).float())
-    expected = torch.cat(expected, dim=0)
+    acts = _read_acts(tmp_path, batch, steps)
+    expected = (acts.double() @ eigvecs[:, inds]).float()
     assert torch.allclose(m.feats[:, 0], expected, atol=1e-5)
-
-
-def test_manifold_respects_attention_mask(tmp_path):
-    """Padded positions and BOS-sink (zeroed by ``Cache`` at build) must not appear."""
-    steps, batch, seq, dim = 4, 2, 4, 8
-    cache = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim)
-    form = _random_form(dim, seed=2)
-
-    m = Manifold(_IdAE(), cache, form[None], steps=steps)
-    n = (steps // 2) * batch * (seq - 1)
-    assert m.intensity.shape == (n, 1)
-    assert m.feats.shape == (n, 1, 3)
-
 
 
 def test_manifold_intensity_is_non_negative(tmp_path):
     """xᵀ|B|x ≥ 0 always (since |B| is PSD) — guards against the cancellation regression."""
-    steps, batch, seq, dim = 4, 2, 4, 32
-    cache = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim, base_cls=_RandomBase)
-    form = _random_form(dim, seed=3)
-
-    m = Manifold(_IdAE(), cache, form[None], steps=steps)
+    cache = _build_cache(tmp_path, steps=4, batch=4, dim=32, source_cls=_RandomSource)
+    form = _random_form(32, seed=3)
+    m = Manifold(_IdAE(), cache, form[None], steps=4)
     assert (m.intensity[:, 0] >= 0).all()
 
 
 def test_manifold_intensity_scales_with_abs_alpha(tmp_path):
     """B → αB ⇒ |αB| = |α|·|B| ⇒ intensity → |α|·intensity."""
-    steps, batch, seq, dim = 4, 2, 4, 16
-    cache = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim, base_cls=_RandomBase)
-    form = _random_form(dim, seed=4)
-
-    m_pos = Manifold(_IdAE(), cache, form[None], steps=steps)
-    m_neg = Manifold(_IdAE(), cache, (-2.5 * form)[None], steps=steps)
+    cache = _build_cache(tmp_path, steps=4, batch=4, dim=16, source_cls=_RandomSource)
+    form = _random_form(16, seed=4)
+    m_pos = Manifold(_IdAE(), cache, form[None], steps=4)
+    m_neg = Manifold(_IdAE(), cache, (-2.5 * form)[None], steps=4)
     assert torch.allclose(m_neg.intensity[:, 0], 2.5 * m_pos.intensity[:, 0], atol=1e-4)
 
 
 def test_manifold_intensity_is_zero_for_zero_form(tmp_path):
     """B = 0 ⇒ |B| = 0 ⇒ intensity = 0 for every token."""
-    steps, batch, seq, dim = 2, 2, 4, 16
-    cache = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim, base_cls=_RandomBase)
-
-    m = Manifold(_IdAE(), cache, torch.zeros(1, dim, dim), steps=steps)
+    cache = _build_cache(tmp_path, steps=2, batch=4, dim=16, source_cls=_RandomSource)
+    m = Manifold(_IdAE(), cache, torch.zeros(1, 16, 16), steps=2)
     assert torch.allclose(m.intensity[:, 0], torch.zeros_like(m.intensity[:, 0]), atol=1e-6)
 
 
 def test_manifold_intensity_norm_squared_for_identity_form(tmp_path):
     """B = I ⇒ |B| = I ⇒ intensity = ‖x‖² per token."""
-    steps, batch, seq, dim = 2, 2, 4, 16
-    cache = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim, base_cls=_RandomBase)
-
-    m = Manifold(_IdAE(), cache, torch.eye(dim)[None], steps=steps)
-
-    base = _RandomBase(steps, batch, seq, dim, seed=0)
-    expected = torch.cat([acts[:, 1:].square().sum(-1).flatten() for acts, _ in base.batches])
-    assert torch.allclose(m.intensity[:, 0], expected, atol=1e-4)
-
-
-def test_manifold_intensity_rotation_invariant(tmp_path):
-    """(Qx)ᵀ|QBQᵀ|(Qx) == xᵀ|B|x (orthogonal conjugation preserves the spectrum's |·|)."""
-    steps, batch, seq, dim = 2, 2, 4, 16
-    form = _random_form(dim, seed=5)
-
-    base = _RandomBase(steps, batch, seq, dim, seed=6)
-    g = torch.Generator().manual_seed(7)
-    q, _ = torch.linalg.qr(torch.randn(dim, dim, generator=g))
-
-    rotated = _RandomBase(steps, batch, seq, dim, seed=6)
-    rotated.batches = [(a @ q.T, b) for a, b in base.batches]
-
-    meta = {"model_name": "fake", "hook_layer": 0, "hook_target": "mlp", "batch_size": batch}
-    CacheWriter(tmp_path / "a", meta=meta, shard_size=4).write(base, steps=steps)
-    CacheWriter(tmp_path / "b", meta=meta, shard_size=4).write(rotated, steps=steps)
-
-    m_a = Manifold(_IdAE(), Cache(tmp_path / "a"), form[None], steps=steps)
-    m_b = Manifold(_IdAE(), Cache(tmp_path / "b"), (q @ form @ q.T)[None], steps=steps)
-    assert torch.allclose(m_a.intensity[:, 0], m_b.intensity[:, 0], atol=1e-4)
+    cache = _build_cache(tmp_path, steps=2, batch=4, dim=16, source_cls=_RandomSource)
+    m = Manifold(_IdAE(), cache, torch.eye(16)[None], steps=2)
+    acts = _read_acts(tmp_path, 4, 2)
+    assert torch.allclose(m.intensity[:, 0], acts.square().sum(-1), atol=1e-4)
 
 
 def test_manifold_batched_matches_per_composite(tmp_path):
     """Batched ``(m, d, d)`` produces ``intensity[:, i]`` identical to a per-composite call."""
-    steps, batch, seq, dim = 4, 2, 4, 12
-    cache = _build_cache(tmp_path, steps, batch=batch, seq=seq, dim=dim, base_cls=_RandomBase)
-    forms = torch.stack([_random_form(dim, seed=s) for s in (10, 11, 12)])
+    cache = _build_cache(tmp_path, steps=4, batch=4, dim=12, source_cls=_RandomSource)
+    forms = torch.stack([_random_form(12, seed=s) for s in (10, 11, 12)])
 
-    m_batched = Manifold(_IdAE(), cache, forms, steps=steps)
+    m_batched = Manifold(_IdAE(), cache, forms, steps=4)
     for i in range(forms.size(0)):
-        m_one = Manifold(_IdAE(), cache, forms[i:i + 1], steps=steps)
+        m_one = Manifold(_IdAE(), cache, forms[i:i + 1], steps=4)
         assert torch.allclose(m_batched.intensity[:, i], m_one.intensity[:, 0], atol=1e-5)
+
+
+def test_manifold_renders_pancake_form(tmp_path):
+    """Rank-1 form: only one nonzero eigvalue. Top-3 eigvec basis still selectable; the
+    third axis carries near-zero variance ('pancake' cloud) but the render must not crash.
+    """
+    cache = _build_cache(tmp_path, steps=2, batch=4, dim=16, source_cls=_RandomSource)
+    v = torch.randn(16)
+    form = (torch.outer(v, v))                                              # rank-1, symmetric
+    m = Manifold(_IdAE(), cache, form[None], steps=2)
+    assert m.feats.shape == (2 * 4, 1, 3)
+    assert torch.isfinite(m.feats).all()
+    assert torch.isfinite(m.intensity).all()

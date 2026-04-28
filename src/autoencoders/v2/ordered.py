@@ -46,22 +46,19 @@ class Ordered(Autoencoder, kind="ordered", version=2):
         )
 
     def forward(self, x):
-        x = self.preprocess(x)
         return self.left(x) * self.right(x)
 
     @torch.compile(fullgraph=True)
-    def loss_fn(self, x, mask, scale):
-        x = self.preprocess(x).flatten(0, -2)
+    def loss_fn(self, x, scale):
+        x = x.flatten(0, -2)
         f = self.left(x) * self.right(x)
 
         # Per-token cosine-sim distance over the cumulative-prefix reconstruction.
         recon_sq = tiled_masked_product(f, self.left.weight, self.right.weight, self.tiles, self.inds)
         cross = (f.square() * self.counts).sum(-1)
-        target = x.square().sum(-1).square()  # ‖xxᵀ‖² = ‖x‖⁴ per token
+        target = x.square().sum(-1).square()                                # ‖xxᵀ‖² = ‖x‖⁴ per token
+        error = ((recon_sq - 2 * cross + target) / target).mean()
 
-        error = ((recon_sq - 2 * cross + target) / target.clamp_min(1e-6) * mask.flatten()).sum() / mask.sum()
-        # No bottleneck — density on features, weighted by the htail prefix.
-        dens = density(f, dim=0)
-        return error + scale * self.config.hoyer * (dens * self.htail).mean(), {
-            "train/mse": error, "train/hoyer": dens.mean(),
-        }
+        dens = density(f, dim=0)                                            # density per feature, htail-weighted
+        return error + scale * self.config.hoyer * (dens * self.htail).mean(), \
+               {"train/mse": error, "train/hoyer": dens.mean()}

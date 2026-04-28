@@ -31,7 +31,7 @@ def test_form_equals_composite_activation():
     D = ae.down.weight.float()
     L, R = ae.left.weight.float(), ae.right.weight.float()
 
-    x = ae.preprocess(torch.randn(7, ae.config.d_model))
+    x = torch.randn(7, ae.config.d_model)
 
     k = 3
     inds = D[k].abs().argsort(descending=True)

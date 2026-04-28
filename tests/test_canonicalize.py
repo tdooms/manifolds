@@ -33,12 +33,11 @@ def test_composite_invariant(kind):
 @pytest.mark.parametrize("kind", ["mixed", "combined"])
 def test_loss_invariant(kind):
     ae = _ae(kind)
-    x = torch.randn(2, 4, ae.config.d_model, dtype=torch.float64)
-    mask = torch.ones(2, 4, dtype=torch.float64)
+    x = torch.randn(8, ae.config.d_model, dtype=torch.float64)
     scale = torch.tensor(1.0, dtype=torch.float64)
-    loss_before, _ = ae.loss_fn(x, mask, scale)
+    loss_before, _ = ae.loss_fn(x, scale)
     ae.canonicalize()
-    loss_after, _ = ae.loss_fn(x, mask, scale)
+    loss_after, _ = ae.loss_fn(x, scale)
     assert torch.allclose(loss_before, loss_after, atol=1e-9)
 
 

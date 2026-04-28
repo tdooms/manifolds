@@ -1,0 +1,18 @@
+[
+  {
+    "cycle": 0,
+    "ts": "2026-04-28T11:48:40.045852+00:00",
+    "phase": "stop",
+    "rate": {
+      "score": 9,
+      "praise": "Representation-first design: the class is exactly the data it accumulates, the loop is transparent, and the einsum strings document the math better than any comment could.",
+      "cuts": [
+        {
+          "location": "line 72-73",
+          "issue": "Two-step replace chain is a minor smell \u2014 a single str.translate call or re.sub would be cleaner if this ever grows, but as written it's readable; the real issue is the long line wraps awkwardly across the list comprehension and the tolist() round-trip (sequences is already indexable).",
+          "fix": "tokens = [t.replace('\u0120', ' ').replace('\u010a', ' \u23ce ') for t in tokenizer.convert_ids_to_tokens(sequences[seq_idx.long(), pos.long()].tolist())]  \u2014 leave as-is unless a third substitution appears"
+        }
+      ]
+    }
+  }
+]

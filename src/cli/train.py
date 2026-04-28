@@ -30,7 +30,7 @@ def main(cfg: DictConfig) -> None:
                   model_name=cfg.model_name, layer=cfg.hook_layer, hook_target=cfg.hook_target)
 
     # Peek the first batch for d_model + dtype; the AE inherits both directly from the data.
-    peek_acts, _ = next(iter(cache))
+    peek_acts, _ = next(iter(cache))                                        # (bs, d_model)
 
     autoencoder = Autoencoder.from_config(
         d_model=peek_acts.shape[-1],
@@ -72,11 +72,10 @@ def main(cfg: DictConfig) -> None:
                       config=OmegaConf.to_container(cfg, resolve=True))
            if cfg.project else None)
 
-    for step, (acts, batch) in progress:
+    for step, (acts, *_) in progress:                                      # discard token_ids + prov
         acts = acts.to(device, non_blocking=True)
-        mask = batch["attention_mask"].to(device, non_blocking=True)
         scale = torch.tensor(min(1.0, step / cfg.warmup_steps))
-        loss, metrics = autoencoder.loss_fn(acts, mask, scale)
+        loss, metrics = autoencoder.loss_fn(acts, scale)
 
         for opt in optimizers:
             opt.zero_grad()

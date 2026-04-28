@@ -47,15 +47,15 @@ def main(cfg: DictConfig) -> None:
     base = cfg.model_name.lower().split("/")[-1]
     cache_path = ACTIVATIONS / f"{base}-l{cfg.hook_layer:02d}-{cfg.hook_target}"
     tokenizer = AutoTokenizer.from_pretrained(cfg.model_name)
-    cache = Cache(cache_path, model_name=cfg.model_name, layer=cfg.hook_layer, hook_target=cfg.hook_target)
+    cache = Cache(cache_path, batch_size=cfg.data.batch_size * cfg.data.sequence_length,
+                  model_name=cfg.model_name, layer=cfg.hook_layer, hook_target=cfg.hook_target)
 
-    # Composite Hoyer pre-pass — same quantity the loss optimises (mixed + combined).
+    # Composite Hoyer pre-pass — same quantity the loss optimises.
     sum_abs = torch.zeros(down.shape[0], device=down.device)
     sum_sq = torch.zeros(down.shape[0], device=down.device)
     n = 0
-    for _, (acts, batch) in zip(range(HOYER_STEPS), cache):
-        mask = batch["attention_mask"].to(down.device, non_blocking=True).bool().flatten()
-        x = ae.preprocess(acts.to(down.device, non_blocking=True).float()).flatten(0, -2)[mask]
+    for _, (acts, _, _) in zip(range(HOYER_STEPS), cache):
+        x = acts.to(down.device, non_blocking=True).float()
         h = (x @ left.T) * (x @ right.T) @ down.T                           # (n_tokens, d_composites)
         sum_abs += h.abs().sum(0)
         sum_sq += h.square().sum(0)
@@ -85,7 +85,7 @@ def main(cfg: DictConfig) -> None:
     print(f"streamed cache, {m.intensity.shape[0]:,} valid tokens   cum {time.time()-t0:.1f}s", flush=True)
 
     out = MANIFOLDS / base / ae.config.name
-    m.dump(out, tokenizer, composite_ids)
+    m.dump(out, cache.sequences, tokenizer, composite_ids)
     (out / "index.json").write_text(json.dumps({
         "model_name": cfg.model_name,
         "autoencoder": ae.config.name,

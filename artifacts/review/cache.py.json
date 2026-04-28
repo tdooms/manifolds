@@ -1,0 +1,33 @@
+[
+  {
+    "cycle": 0,
+    "ts": "2026-04-28T11:48:27.556021+00:00",
+    "phase": "revert",
+    "rate": {
+      "score": 7,
+      "praise": "The streaming iterator and flush closure are genuinely elegant \u2014 running-counter buffer tracking, in-place rebind via nonlocal, and the zip(COLUMNS, tensors) pairing are all load-bearing and clean.",
+      "cuts": [
+        {
+          "location": "line 84 \u2014 CacheWriter docstring",
+          "issue": "Stale: says source yields `(acts, token_ids, seq_idx, pos)` \u2014 four tensors \u2014 but COLUMNS has three and the module docstring says three; `token_ids` silently mapped to 'seq_idx' key or silently dropped depending on source.",
+          "fix": "Change to 'Source yields `(acts, seq_idx, pos)`.'"
+        },
+        {
+          "location": "line 48 \u2014 Cache.__post_init__",
+          "issue": "`self._sequences = None` is a post-init mutation of a member variable; the 'Never Set Member Variables After Initialization' rule applies.",
+          "fix": "Declare in the class body: `_sequences: torch.Tensor | None = field(default=None, init=False, repr=False)` and remove the assignment from __post_init__."
+        },
+        {
+          "location": "line 102 \u2014 CacheWriter.write",
+          "issue": "Silent early-return if manifest exists swallows a double-write that is almost certainly a caller bug, violating 'let it crash'.",
+          "fix": "Delete the guard or raise RuntimeError(f\"{self.path} already written\")."
+        },
+        {
+          "location": "lines 110-111 \u2014 buffered_size closure",
+          "issue": "Thin one-liner closure exists only to avoid typing `sum(t.shape[0] for t in bufs['acts'])` twice; the closure captures a rebound nonlocal which is subtle and the function adds indirection without compressing a real invariant.",
+          "fix": "Inline the expression at both call sites."
+        }
+      ]
+    }
+  }
+]

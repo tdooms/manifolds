@@ -1,58 +1,48 @@
-"""3D bilinear-form scatter on cached activations.
+"""3D bilinear-form scatter on token-flat cache. ``forms`` is ``(m, d, d)`` symmetric.
 
-Compute is one streaming pass over a ``Cache``. ``forms`` is ``(m, d, d)`` symmetric.
-The composite is the unit of analysis; per-feature views were dropped — the eigenvalue
-spectrum already captures the bilinear-form structure.
+For each composite k, eigh(B_k) gives the eigvecs; we project x onto the top-3 by |λ| (3D
+basis) and color by intensity = xᵀ|B|x ≥ 0 (PSD operator-absolute, no cancellation).
 
-Stored fields (all on the AE's device until plot/dump time):
-    feats        (n, m, 3)             top-3-by-|λ| eigvec projections per token
-    intensity    (n, m)                xᵀ|B|x ≥ 0 per token — colour signal (|B| = V diag(|λ|) Vᵀ
-                                       so xᵀ|B|x is non-negative regardless of B's sign structure)
-    row, col     (n,), (n,)            (row, col) into ``sequences`` for hover-context lookup
-    sequences    (n_seq, t)            raw input_ids
-    eigvals      (m, d)                full spectrum
+Stored fields (kept on AE's device until dump):
+    h          (n, m)     xᵀ B x per token — the signed composite activation
+    feats      (n, m, 3)  top-3-by-|λ| eigvec projections per token
+    intensity  (n, m)     xᵀ|B|x per token — non-negative colour signal
+    seq_idx    (n,)       global sequence index in the seeded source stream
+    pos        (n,)       within-sequence position
+    eigvals    (m, d)     full spectrum
 """
 import json
 import pathlib
 
 import polars as pl
 import torch
-from einops import einsum, repeat
+from einops import einsum
 from tqdm import tqdm
 
 
 class Manifold:
-    def __init__(self, autoencoder, cache, forms, *, steps=16):
+    def __init__(self, autoencoder, cache, forms, *, steps):
         device = next(autoencoder.parameters()).device
         forms = forms.float().to(device)
 
-        # |B| = V diag(|λ|) Vᵀ is the PSD form for non-cancelling colour: xᵀ|B|x ≥ 0 always.
         eigvals, eigvecs = torch.linalg.eigh(forms)
         top3 = eigvals.abs().topk(3, dim=-1).indices
         bases = eigvecs.take_along_dim(top3.unsqueeze(1), dim=2)
         forms_intensity = einsum(eigvecs, eigvals.abs(), eigvecs, "m a w, m w, m b w -> m a b")
 
-        feats, intensity, row, col, sequences = [], [], [], [], []
-        offset = 0
-        for _, (acts, batch) in tqdm(zip(range(steps), cache), total=steps):
-            acts = acts.to(device, non_blocking=True)
-            batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
-            b, t, _ = acts.shape
-            mask = batch["attention_mask"].bool()
-            x = autoencoder.preprocess(acts.float())
-
-            feats.append(einsum(x, bases, "b t a, m a k -> b t m k")[mask])
-            intensity.append(einsum(x, forms_intensity, x, "b t a, m a c, b t c -> b t m")[mask])
-            col.append(repeat(torch.arange(t, device=device), "t -> b t", b=b)[mask])
-            row.append((repeat(torch.arange(b, device=device), "b -> b t", t=t) + offset)[mask])
-            sequences.append(batch["input_ids"])
-            offset += b
+        feats, intensity, h_acc, seq_idx, pos = [], [], [], [], []
+        for _, (acts, s, p) in tqdm(zip(range(steps), cache), total=steps):
+            x = acts.to(device, non_blocking=True).float()
+            feats.append(einsum(x, bases, "n a, m a k -> n m k"))
+            intensity.append(einsum(x, forms_intensity, x, "n a, m a c, n c -> n m"))
+            h_acc.append(einsum(x, forms, x, "n a, m a c, n c -> n m"))
+            seq_idx.append(s.to(device, non_blocking=True))
+            pos.append(p.to(device, non_blocking=True))
 
         self.eigvals = eigvals.float()
-        self.feats, self.intensity, self.row, self.col = (
-            torch.cat(s) for s in (feats, intensity, row, col)
+        self.feats, self.intensity, self.h, self.seq_idx, self.pos = (
+            torch.cat(t) for t in (feats, intensity, h_acc, seq_idx, pos)
         )
-        self.sequences = torch.cat(sequences, dim=0)
 
     def _sample(self, idx, k):
         """Importance-sample tokens by 3D-norm⁴ (mean-shifted to keep near-origin coverage)."""
@@ -62,29 +52,39 @@ class Manifold:
                                    min(k, norms.numel()), replacement=False)
         return sample, feats[sample]
 
-    def dump(self, directory, tokenizer, composite_ids, *, k=16384):
-        """Write one ``composite_NNNNN.feather`` (5 cols: x, y, z, intensity, token) + ``.json`` per composite.
+    def dump(self, directory, sequences, tokenizer, composite_ids, *, k=16384, hist_bins=64):
+        """Per composite, write a feather of sampled-token coords + a JSON of population stats.
 
-        The token is decoded inline from ``sequences[row, col]`` for each sampled position —
-        no shared sequence file, no per-composite context window. Hover text is just the token.
+        ``sequences``: ``(n_seqs, sequence_length)`` int32 source token IDs (typically
+        ``cache.sequences``). Token text is resolved here as ``sequences[seq_idx, pos]`` →
+        tokenizer decode; nothing is duplicated per token in the cache itself.
+
+        Per-composite JSON adds a histogram of the signed activation ``h_k`` across the full
+        streamed cache pass (not the importance-sampled subset) so the dashboard can show the
+        composite's firing distribution.
         """
         directory = pathlib.Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         for idx, composite_id in enumerate(composite_ids):
             sample, feats = self._sample(idx, k)
-            token_ids = self.sequences[self.row[sample], self.col[sample]].cpu().tolist()
+            seq_idx = self.seq_idx[sample].cpu()
+            pos = self.pos[sample].cpu()
             tokens = [t.replace("Ġ", " ").replace("Ċ", " ⏎ ")
-                      for t in tokenizer.convert_ids_to_tokens(token_ids)]
+                      for t in tokenizer.convert_ids_to_tokens(sequences[seq_idx.long(), pos.long()].tolist())]
             pl.DataFrame({
                 "x": feats[:, 0].cpu(),
                 "y": feats[:, 1].cpu(),
                 "z": feats[:, 2].cpu(),
                 "intensity": self.intensity[sample, idx].float().cpu(),
                 "token": tokens,
+                "seq_idx": seq_idx,
+                "pos": pos,
             }).write_ipc(directory / f"composite_{composite_id:05d}.feather",
                           compat_level=pl.CompatLevel.oldest())
 
+            counts, edges = torch.histogram(self.h[:, idx].cpu(), bins=hist_bins)
             (directory / f"composite_{composite_id:05d}.json").write_text(json.dumps({
                 "composite_id": int(composite_id),
                 "eigvals": self.eigvals[idx].cpu().tolist(),
+                "histogram": {"counts": counts.tolist(), "edges": edges.tolist()},
             }, indent=2))

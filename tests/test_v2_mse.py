@@ -1,8 +1,6 @@
-"""v2 forward / loss invariants under the canonical centering preprocess (``x − μ``).
-
-The loss is per-token-normalised by ``‖x‖⁴``, so a zero output saturates the per-token error
-at 1 regardless of the activation scale. Preprocess is exactly ``x − ae.mu`` and forward
-factors as ``(left ∘ preprocess) · (right ∘ preprocess)``.
+"""v2 forward / loss invariants. Forward is ``f = left(x) * right(x)`` with no preprocess;
+the loss is per-token-normalised by ``‖x‖⁴`` so a zero output saturates at 1 regardless
+of activation scale.
 """
 import pytest
 import torch
@@ -16,42 +14,68 @@ def test_zero_output_saturates_at_one(device):
         "vanilla", version=2, d_model=d_model, expansion=4, hoyer=0.0, layer=0
     ).to(device)
 
-    # Force zero feature output ⇒ recon = 0 and per-token error = target/target = 1.
     with torch.no_grad():
         ae.left.weight.zero_()
         ae.right.weight.zero_()
 
-    x = torch.randn(2, 8, d_model, device=device)
-    mask = torch.ones(2, 8, device=device)
-    _, metrics = ae.loss_fn(x, mask, torch.tensor(0.0, device=device))
-
+    x = torch.randn(16, d_model, device=device)
+    _, metrics = ae.loss_fn(x, torch.tensor(0.0, device=device))
     assert metrics["train/mse"].item() == pytest.approx(1.0, rel=1e-5)
 
 
-def test_preprocess_subtracts_mu(device):
-    """``ae.preprocess(x)`` is exactly ``x − ae.mu`` — single source of truth across forward, loss, analysis."""
-    d_model = 64
-    ae = Autoencoder.from_config(
-        "vanilla", version=2, d_model=d_model, expansion=4, hoyer=0.0, layer=0
-    ).to(device).double()
-
-    with torch.no_grad():
-        ae.mu.copy_(torch.randn(d_model, device=device, dtype=torch.float64))
-
-    x = torch.randn(4, d_model, device=device, dtype=torch.float64)
-    assert torch.equal(ae.preprocess(x), x - ae.mu)
-
-
 def test_feature_equals_weight_inner_product(device):
-    """Forward ``f = left(x) * right(x)`` factors through ``ae.preprocess`` with no hidden steps."""
+    """Forward ``f = (left·x) ⊙ (right·x)`` is the bare bilinear product — no centering, no preprocess."""
     ae = Autoencoder.from_config(
         "vanilla", version=2, d_model=32, expansion=4, hoyer=0.0, layer=0
     ).to(device).double()
 
     x = torch.randn(4, 32, device=device, dtype=torch.float64)
-    pre = ae.preprocess(x)
-
     f = ae(x)
-    f_explicit = (pre @ ae.left.weight.T) * (pre @ ae.right.weight.T)
-
+    f_explicit = (x @ ae.left.weight.T) * (x @ ae.right.weight.T)
     assert torch.allclose(f, f_explicit, atol=1e-12)
+
+
+def test_mixed_cross_term_equals_h_squared(device):
+    """For Mixed, ``g·f = ‖h‖²`` where g = D⊤h, h = Df. This is why ``cross = h.square().sum(-1)``
+    in the loss — it's literally the inner product ⟨recon, xx⊤⟩ via the rank-1 expansion.
+    """
+    ae = Autoencoder.from_config(
+        "mixed", version=2, d_model=32, expansion=4, bottleneck=2, hoyer=0.0, layer=0
+    ).to(device).double()
+    x = torch.randn(8, 32, device=device, dtype=torch.float64)
+    f = (x @ ae.left.weight.T) * (x @ ae.right.weight.T)
+    h = ae.down(f)
+    g = h @ ae.down.weight                                                  # D⊤h
+    assert torch.allclose((g * f).sum(-1), h.square().sum(-1), atol=1e-10)
+
+
+def test_offset_does_not_leak_into_forward(device):
+    """``self.offset`` lives only in the regulariser path. ``forward(x)`` is offset-invariant."""
+    ae = Autoencoder.from_config(
+        "mixed", version=2, d_model=32, expansion=4, bottleneck=2, hoyer=0.0, layer=0
+    ).to(device).double()
+    x = torch.randn(4, 32, device=device, dtype=torch.float64)
+    f0 = ae(x).clone()
+
+    with torch.no_grad():
+        ae.offset.copy_(torch.randn_like(ae.offset) * 5.0)
+    f1 = ae(x)
+    assert torch.equal(f0, f1)
+
+
+def test_train_hoyer_metric_logs_mean_density(device):
+    """``train/hoyer`` is the *unweighted* mean per-composite density — the comparable scalar
+    across runs regardless of HOYER_POWER. The loss internally uses ``d.pow(p).mean()`` for
+    sharper aggregation; the metric stays as ``d.mean()``.
+    """
+    from autoencoders.utils import density
+    ae = Autoencoder.from_config(
+        "mixed", version=2, d_model=32, expansion=4, bottleneck=2, hoyer=0.3, layer=0
+    ).to(device).double()
+    x = torch.randn(16, 32, device=device, dtype=torch.float64)
+    _, metrics = ae.loss_fn(x, torch.tensor(1.0, device=device))
+
+    f = (x @ ae.left.weight.T) * (x @ ae.right.weight.T)
+    h = ae.down(f)
+    expected = density(h + ae.offset, dim=0).mean()
+    assert torch.allclose(metrics["train/hoyer"], expected, atol=1e-10)

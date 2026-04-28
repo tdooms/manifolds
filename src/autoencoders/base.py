@@ -17,43 +17,36 @@ class Config:
     def __init__(
         self,
         d_model: int,                       # Model dimension at the hook point
-        expansion: int | None = 4,          # Expansion factor for the autoencoder
-        bottleneck: int | None = 2,         # Bottleneck expansion factor for the Mixed autoencoders
-        d_features: int | None = None,      # Direct feature count (overrides expansion)
-        d_composites: int | None = None,    # Direct bottleneck dim (overrides bottleneck multiplier)
-        hoyer: float = 0.0,                 # Weight on the activation Hoyer-density penalty
-        layer: int | None = None,           # Layer to hook the model at
-        hook_target: str = "mlp",           # Sub-module of the layer to hook ("mlp" or "layer")
-        kind: str = "undefined",            # The autoencoder kind (e.g., "vanilla", "ordered", etc.)
-        version: int = 2,                   # The autoencoder version (v2 is canonical; v0/v1 retired)
-        tags: list[str] | None = None,      # Tags to identify the model
-        tiles: int | None = None,           # Number of tiles for tensor products
+        layer: int,                         # Layer hooked
+        kind: str,                          # AE kind (e.g. "mixed", "vanilla")
+        expansion: int = 4,                 # d_features = d_model * expansion
+        bottleneck: int = 2,                # d_composites = d_model * bottleneck (Mixed/Combined only)
+        hoyer: float = 0.0,                 # Weight on the Hoyer regulariser
+        hook_target: str = "mlp",           # Sub-module hooked ("mlp" or "layer")
+        version: int = 2,                   # AE version (v2 is canonical)
+        tags: tuple[str, ...] = (),         # Tags appended to the saved-model name
+        tiles: int | None = None,           # Tile count for tiled bilinear products; None = ceil(d_features/4096)
         k: int | None = None,               # TopK SAE: features kept per token
-        **kwargs                            # Absorbs any extra arguments
     ):
-
         self.d_model = d_model
+        self.layer = layer
+        self.kind = kind
         self.expansion = expansion
         self.bottleneck = bottleneck
         self.hoyer = hoyer
-        self.layer = layer
         self.hook_target = hook_target
-        self.kind = kind
         self.version = version
-        self.tags = tags or []
-        self._d_features = d_features
-        self._d_composites = d_composites
-        self.tiles = tiles or math.ceil(self.d_features / 4096)
+        self.tags = tuple(tags)
+        self.tiles = tiles if tiles is not None else math.ceil(self.d_features / 4096)
         self.k = k
-        self.kwargs = kwargs
 
     @property
     def d_features(self) -> int:
-        return self._d_features or int(self.d_model * self.expansion)
+        return self.d_model * self.expansion
 
     @property
     def d_composites(self) -> int:
-        return self._d_composites or int(self.d_model * self.bottleneck)
+        return self.d_model * self.bottleneck
 
     @property
     def name(self):
@@ -73,23 +66,13 @@ class Autoencoder(nn.Module):
     """A sparse tensor network autoencoder class."""
     _subclasses = {}
 
-    def __init_subclass__(cls, kind=None, version=None, **kwargs):
+    def __init_subclass__(cls, *, kind: str, version: int, **kwargs):
         super().__init_subclass__(**kwargs)
-
-        if kind is None or version is None:
-            raise ValueError("Subclasses must declare a model 'kind' and 'version' attribute.")
-
         Autoencoder._subclasses[(kind, version)] = cls
 
     def __init__(self, config: Config) -> None:
         super().__init__()
         self.config = config
-        # activation centroid; populated from cache manifest at training time
-        self.register_buffer("mu", torch.zeros(config.d_model))
-
-    def preprocess(self, x):
-        """Common pre-bilinear-map step. Single source of truth for `forward` and analysis tools."""
-        return x - self.mu
 
     @property
     def sparsify(self) -> list:
@@ -161,10 +144,10 @@ class Autoencoder(nn.Module):
         return autoencoder
 
     @abstractmethod
-    def loss_fn(self, x: Float[Tensor, "... acts"], mask: Float[Tensor, "..."], step: Tensor): pass
+    def loss_fn(self, x: Float[Tensor, "n d_model"], scale: Tensor): pass
 
     @abstractmethod
-    def forward(self, x: Float[Tensor, "... acts"]): pass
+    def forward(self, x: Float[Tensor, "n d_model"]): pass
 
     @abstractmethod
     def network(self, mod='inp'): pass

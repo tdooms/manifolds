@@ -37,6 +37,7 @@ dependencies = [
     "kaleido==0.2.1",
     "polars>=1.40.0",
     "pyarrow>=22.0.0",
+    "loguru>=0.7.3",
 ]
 
 [project.optional-dependencies]
@@ -70,6 +71,7 @@ train = "cli.train:main"
 extract = "cli.extract:main"
 plot = "cli.plot:main"
 render = "cli.render:main"
+refine = "cli.refine:main"
 
 [build-system]
 requires = ["hatchling"]

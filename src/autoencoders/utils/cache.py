@@ -1,21 +1,27 @@
-"""Activation cache stored as ``shard_NNNN.safetensors`` + ``manifest.json``.
+"""Token-flat activation cache. Each shard holds parallel ``(n, d_model)`` activations and
+``(n,)`` columns: ``seq_idx`` (global sequence index in the seeded source stream) and ``pos``
+(within-sequence position). BOS + padding are dropped at extraction; every cached token is
+real content.
+
+Provenance is the canonical address: ``(seq_idx, pos)`` indexes ``sequences.safetensors`` —
+saved once per cache as ``(n_seqs, sequence_length)`` int32 of source token IDs. Token text
+is derived (look up sequences, decode); never duplicated per token.
 
 Read::
 
-    for acts, batch in Cache(path, batch_size=B, model_name=…, layer=L, hook_target=T):
+    cache = Cache(path, batch_size=B)
+    for acts, seq_idx, pos in cache:
         ...
+    seqs = cache.sequences
 
 Write::
 
-    CacheWriter(path, meta={..., "batch_size": B}).write(source, steps=N)
+    CacheWriter(path, meta).write(source, steps=N)        # source yields (acts, seq_idx, pos)
 
-Each shard is mmapped via ``safetensors.safe_open`` and indexed lazily, so iteration only
-materialises one ``(batch, seq, d)`` slice at a time. Iteration is rebatch-aware
-(``batch_size`` may differ from the build-time batch); the BOS-sink at column 0 of every
-sequence is zeroed once at write time.
-
-When ``model_name`` / ``layer`` / ``hook_target`` are supplied to ``Cache``, the manifest's
-matching field must equal the requested value — otherwise iteration raises ``RuntimeError``.
+The writer holds ``buffer_size`` tokens in a shuffle buffer; once full, ``flush_size`` randomly-
+chosen tokens are written as a shard and the rest mix with new arrivals. Conservation: each
+input token appears in exactly one shard. Shards span a wide source-time window so downstream
+batches are well-mixed without per-step shuffling.
 """
 import json
 import pathlib
@@ -26,18 +32,29 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from tqdm import tqdm
 
+COLUMNS = ("acts", "seq_idx", "pos")
+
 
 @dataclass
 class Cache:
-    """Iterable view over a sharded activation cache."""
+    """Iterable view over a sharded token-flat cache."""
     path: pathlib.Path
-    batch_size: int | None = None
+    batch_size: int
     model_name: str | None = None
     layer: int | None = None
     hook_target: str | None = None
 
     def __post_init__(self):
         self.path = pathlib.Path(self.path)
+        self._sequences = None
+
+    @property
+    def sequences(self) -> torch.Tensor:
+        """``(n_seqs, sequence_length)`` int32 source token IDs. Lazy-loaded once."""
+        if self._sequences is None:
+            with safe_open(self.path / "sequences.safetensors", framework="pt") as f:
+                self._sequences = f.get_tensor("sequences")
+        return self._sequences
 
     def __iter__(self):
         manifest = json.loads((self.path / "manifest.json").read_text())
@@ -46,70 +63,72 @@ class Cache:
                           ("hook_target", self.hook_target)):
             if want is not None and manifest[key] != want:
                 raise RuntimeError(f"cache at {self.path}: {key}={manifest[key]!r} ≠ requested {want!r}")
-        bs = self.batch_size or manifest["batch_size"]
-        acts_buf, ids_buf, mask_buf, n = [], [], [], 0
+
+        bufs = {k: [] for k in COLUMNS}
+        n = 0
         for shard_path in sorted(self.path.glob("shard_*.safetensors")):
             with safe_open(shard_path, framework="pt") as shard:
-                acts_slice = shard.get_slice("acts")
-                ids_slice = shard.get_slice("input_ids")
-                mask_slice = shard.get_slice("attention_mask")
-                for i in range(acts_slice.get_shape()[0]):
-                    acts_buf.append(acts_slice[i])
-                    ids_buf.append(ids_slice[i])
-                    mask_buf.append(mask_slice[i])
-                    n += acts_buf[-1].shape[0]
-                    while n >= bs:
-                        acts = torch.cat(acts_buf, dim=0)
-                        ids = torch.cat(ids_buf, dim=0)
-                        mask = torch.cat(mask_buf, dim=0)
-                        yield acts[:bs], {"input_ids": ids[:bs], "attention_mask": mask[:bs]}
-                        acts_buf, ids_buf, mask_buf = [acts[bs:]], [ids[bs:]], [mask[bs:]]
-                        n -= bs
+                for k in COLUMNS:
+                    bufs[k].append(shard.get_tensor(k))
+                n += bufs["acts"][-1].shape[0]
+                while n >= self.batch_size:
+                    cat = {k: torch.cat(v, dim=0) for k, v in bufs.items()}
+                    yield tuple(cat[k][:self.batch_size] for k in COLUMNS)
+                    bufs = {k: [v[self.batch_size:]] for k, v in cat.items()}
+                    n -= self.batch_size
 
 
 @dataclass
 class CacheWriter:
-    """Streams an activation source into a sharded ``Cache``.
+    """Streams a token source into a sharded ``Cache`` with a shuffle buffer.
 
-    ``write(source, steps=N)`` consumes ``N`` items from ``source`` (any iterable yielding
-    ``(acts, {input_ids, attention_mask})``), shards them, accumulates the activation centroid,
-    and writes ``manifest.json``. Idempotent: ``write`` returns immediately if the manifest exists.
+    Source yields ``(acts, seq_idx, pos)`` — three parallel flat tensors.
     """
     path: pathlib.Path
     meta: dict = field(default_factory=dict)
-    shard_size: int = 128
+    buffer_size: int = 524288       # ~1 GB at d_model=1024 bf16 (2 KB/token)
+    flush_size: int = 262144        # 50% turnover per flush
+    seed: int = 0
 
     def __post_init__(self):
         self.path = pathlib.Path(self.path)
+        assert self.flush_size <= self.buffer_size
 
     def write(self, source, *, steps: int) -> None:
         if (self.path / "manifest.json").exists():
             return
         self.path.mkdir(parents=True, exist_ok=True)
+        rng = torch.Generator().manual_seed(self.seed)
 
-        buf: list[dict] = []
+        bufs = {k: [] for k in COLUMNS}
         idx, mu_sum, mu_count = 0, 0.0, 0
-        for _, (acts, batch) in tqdm(zip(range(steps), source), total=steps, desc="caching activations"):
-            sample = {
-                "acts": acts.cpu(),
-                "input_ids": batch["input_ids"].cpu(),
-                "attention_mask": batch["attention_mask"].cpu(),
-            }
-            sample["attention_mask"][:, 0] = 0                                  # drop attention sink at pos 0
-            valid = sample["attention_mask"].bool()
-            x = sample["acts"][valid].float()
-            mu_sum += x.sum(0)
-            mu_count += x.shape[0]
 
-            buf.append(sample)
-            if len(buf) == self.shard_size:
-                save_file({k: torch.stack([s[k] for s in buf]) for k in buf[0]},
-                          self.path / f"shard_{idx:04d}.safetensors")
-                buf, idx = [], idx + 1
-        if buf:
-            save_file({k: torch.stack([s[k] for s in buf]) for k in buf[0]},
+        def buffered_size():
+            return sum(t.shape[0] for t in bufs["acts"])
+
+        def flush(n: int):
+            nonlocal idx, bufs
+            cat = {k: torch.cat(v, dim=0) for k, v in bufs.items()}
+            perm = torch.randperm(cat["acts"].shape[0], generator=rng)
+            out, keep = perm[:n], perm[n:]
+            save_file({k: v[out].contiguous() for k, v in cat.items()},
                       self.path / f"shard_{idx:04d}.safetensors")
+            bufs = {k: [v[keep]] for k, v in cat.items()}
+            idx += 1
+
+        for _, tensors in tqdm(zip(range(steps), source), total=steps, desc="caching activations"):
+            for k, t in zip(COLUMNS, tensors):
+                bufs[k].append(t.cpu())
+            mu_sum += bufs["acts"][-1].float().sum(0)
+            mu_count += bufs["acts"][-1].shape[0]
+
+            while buffered_size() >= self.buffer_size:
+                flush(self.flush_size)
+
+        if buffered_size() > 0:
+            flush(buffered_size())
 
         (self.path / "manifest.json").write_text(json.dumps(
-            {**self.meta, "shard_size": self.shard_size, "total_steps": steps,
+            {**self.meta, "buffer_size": self.buffer_size, "flush_size": self.flush_size,
+             "seed": self.seed, "total_steps": steps, "total_tokens": int(mu_count),
              "mu": (mu_sum / mu_count).tolist()}, indent=2))

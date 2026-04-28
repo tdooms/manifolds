@@ -56,12 +56,11 @@ class Combined(Autoencoder, kind="combined", version=2):
         )
 
     def forward(self, x):
-        x = self.preprocess(x)
         return self.left(x) * self.right(x)
 
     @torch.compile(fullgraph=True)
-    def loss_fn(self, x, mask, scale):
-        x = self.preprocess(x).flatten(0, -2)
+    def loss_fn(self, x, scale):
+        x = x.flatten(0, -2)
         f = self.left(x) * self.right(x)
         h = self.down(f)
 
@@ -69,9 +68,8 @@ class Combined(Autoencoder, kind="combined", version=2):
         K = composite_kernel(self.down.weight, self.left.weight, self.right.weight, self.tiles, self.inds)
         recon_sq = (h @ (K * self.gram) * h).sum(-1)
         cross = (h.square() * self.counts).sum(-1)
-        target = x.square().sum(-1).square()  # ‖xxᵀ‖² = ‖x‖⁴ per token
+        target = x.square().sum(-1).square()                                # ‖xxᵀ‖² = ‖x‖⁴ per token
+        error = ((recon_sq - 2 * cross + target) / target).mean()
 
-        error = ((recon_sq - 2 * cross + target) / target.clamp_min(1e-6) * mask.flatten()).sum() / mask.sum()
-        # Hoyer density on composites — directly sparsifies the bottleneck.
-        dens = density(h, dim=0).mean()
+        dens = density(h, dim=0).mean()                                     # bottleneck-level Hoyer
         return error + scale * self.config.hoyer * dens, {"train/mse": error, "train/hoyer": dens}
