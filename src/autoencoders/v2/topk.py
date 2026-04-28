@@ -46,6 +46,6 @@ class TopK(Autoencoder, kind="topk", version=2):
 
         # Per-token cosine-sim distance ‖x̂ − x‖² / ‖x‖² ∈ [0, 1].
         target = x.square().sum(-1)
-        error = ((recon - x).square().sum(-1) / target).mean()
+        error = ((recon - x).square().sum(-1) / target.clamp_min(1e-6)).mean()
         dens = density(f, dim=0).mean()                                     # per-feature firing rate across batch
         return error, {"train/mse": error, "train/hoyer": dens}

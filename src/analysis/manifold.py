@@ -14,10 +14,17 @@ Stored fields (kept on AE's device until dump):
 import json
 import pathlib
 
+import numpy as np
 import polars as pl
 import torch
 from einops import einsum
 from tqdm import tqdm
+
+
+def _decode(tokenizer, ids):
+    """Tokenizer artifacts → readable: ``Ġ`` = leading space, ``Ċ`` = newline."""
+    return [t.replace("Ġ", " ").replace("Ċ", " ⏎ ")
+            for t in tokenizer.convert_ids_to_tokens(ids)]
 
 
 class Manifold:

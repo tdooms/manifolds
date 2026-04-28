@@ -1,7 +1,6 @@
 from itertools import combinations_with_replacement
 
 import torch
-from quimb.tensor import Tensor
 from torch import nn
 
 from autoencoders.base import Autoencoder, Config
@@ -26,6 +25,7 @@ class Vanilla(Autoencoder, kind="vanilla", version=2):
         return Vanilla(Config(kind="vanilla", version=2, **kwargs))
 
     def network(self, mod="inp"):
+        from quimb.tensor import Tensor                                     # heavy import; defer to call site
         u = torch.stack([self.left.weight + self.right.weight, self.left.weight - self.right.weight], dim=0)
         return (
             Tensor(u, inds=[f"s:{mod}", f"f:{mod}", "i:0"], tags=["U"])
@@ -45,7 +45,7 @@ class Vanilla(Autoencoder, kind="vanilla", version=2):
         recon_sq = tiled_product(f, self.left.weight, self.right.weight, self.tiles, self.inds)
         cross = f.square().sum(-1)
         target = x.square().sum(-1).square()                                # ‖xxᵀ‖² = ‖x‖⁴ per token
-        error = ((recon_sq - 2 * cross + target) / target).mean()
+        error = ((recon_sq - 2 * cross + target) / target.clamp_min(1e-6)).mean()
 
         dens = density(f, dim=0).mean()                                     # no bottleneck — density on features
         return error + scale * self.config.hoyer * dens, {"train/mse": error, "train/hoyer": dens}

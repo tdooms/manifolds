@@ -1,7 +1,6 @@
 from itertools import combinations_with_replacement
 
 import torch
-from quimb.tensor import Tensor
 from torch import nn
 
 from autoencoders.base import Autoencoder, Config
@@ -47,6 +46,7 @@ class Mixed(Autoencoder, kind="mixed", version=2):
         ``2·sym(l,r) = ((l+r)(l+r)ᵀ − (l−r)(l−r)ᵀ)/2``. Open indices: ``h:{mod}`` (composite
         axis) and ``i:0``, ``i:1`` (two d_model legs). Used downstream for cross-AE similarity.
         """
+        from quimb.tensor import Tensor                                     # heavy import; defer to call site
         u = torch.stack([self.left.weight + self.right.weight, self.left.weight - self.right.weight], dim=0)
         return (
             Tensor(u, inds=[f"s:{mod}", f"f:{mod}", "i:0"], tags=["U"])
@@ -69,7 +69,7 @@ class Mixed(Autoencoder, kind="mixed", version=2):
         recon_sq = tiled_product(g, self.left.weight, self.right.weight, self.tiles, self.inds)
         cross = h.square().sum(-1)
         target = x.square().sum(-1).square()                                # ‖xxᵀ‖² = ‖x‖⁴ per token
-        error = ((recon_sq - 2 * cross + target) / target).mean()
+        error = ((recon_sq - 2 * cross + target) / target.clamp_min(1e-6)).mean()
 
         # Translation-invariant Hoyer with mean(d^p) aggregation — see HOYER_POWER docstring.
         d = density(h + self.offset, dim=0)

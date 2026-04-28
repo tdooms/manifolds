@@ -94,7 +94,12 @@ class CacheWriter:
         self.path = pathlib.Path(self.path)
         assert self.flush_size <= self.buffer_size
 
-    def write(self, source, *, steps: int) -> None:
+    def write(self, source, *, steps: int, sequences: list[torch.Tensor] | None = None) -> None:
+        """Stream tokens to shards, write manifest LAST. ``manifest.json`` existing means the
+        cache is complete; partial extracts leave shards but no manifest, so a re-run starts
+        fresh. ``sequences`` (optional list of per-step ``input_ids`` tensors, accumulated by
+        the source) is written to ``sequences.safetensors`` before the manifest, atomically.
+        """
         if (self.path / "manifest.json").exists():
             return
         self.path.mkdir(parents=True, exist_ok=True)
@@ -127,6 +132,9 @@ class CacheWriter:
 
         if buffered_size() > 0:
             flush(buffered_size())
+
+        if sequences is not None:
+            save_file({"sequences": torch.cat(sequences, dim=0)}, self.path / "sequences.safetensors")
 
         (self.path / "manifest.json").write_text(json.dumps(
             {**self.meta, "buffer_size": self.buffer_size, "flush_size": self.flush_size,

@@ -15,7 +15,6 @@ import hydra
 import torch
 from datasets import load_dataset
 from omegaconf import DictConfig
-from safetensors.torch import save_file
 from torch.backends import opt_einsum
 from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -73,9 +72,7 @@ def main(cfg: DictConfig) -> None:
             "batch_size": cfg.data.batch_size,
         },
         seed=cfg.seed,
-    ).write(source(), steps=cfg.steps)
-
-    save_file({"sequences": torch.cat(sequences, dim=0)}, out / "sequences.safetensors")
+    ).write(source(), steps=cfg.steps, sequences=sequences)
 
 
 if __name__ == "__main__":

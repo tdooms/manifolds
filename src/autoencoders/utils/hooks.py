@@ -4,10 +4,9 @@ def hook_module(model, layer: int, target: str = "mlp"):
     - ``"mlp"``:   input to ``layer.mlp`` (post-attention-normed residual stream).
     - ``"layer"``: input to ``layer`` itself (raw pre-block residual stream).
 
-    Defaults to ``"mlp"`` — matches the canonical training config and the manifest
-    written by ``Cache``. Hooking the wrong sub-module feeds the AE a
-    different signal than it was trained on; the AE only centers (``x − μ``), so
-    a per-channel mismatch in scale is not absorbed by preprocessing.
+    The AE has no preprocessing step — it sees these activations raw. Hooking the wrong
+    sub-module silently feeds the AE a different signal than it was trained on; ``Cache``'s
+    manifest validation (``hook_target`` field) is the only safety net.
     """
     block = model.model.layers[layer]
     return {"layer": block, "mlp": block.mlp}[target]

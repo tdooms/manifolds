@@ -74,8 +74,9 @@ def main(cfg: DictConfig) -> None:
 
     for step, (acts, *_) in progress:                                      # discard token_ids + prov
         acts = acts.to(device, non_blocking=True)
-        scale = torch.tensor(min(1.0, step / cfg.warmup_steps))
+        scale = torch.tensor(min(1.0, step / max(1, cfg.warmup_steps)))     # warmup_steps=0 ⇒ scale=1 from step 0
         loss, metrics = autoencoder.loss_fn(acts, scale)
+        assert torch.isfinite(loss), f"step {step}: non-finite loss = {loss.item()}, metrics = {metrics}"
 
         for opt in optimizers:
             opt.zero_grad()

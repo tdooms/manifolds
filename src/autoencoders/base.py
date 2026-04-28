@@ -50,12 +50,15 @@ class Config:
 
     @property
     def name(self):
+        # Hoyer suffix uses a 4-significant-figure repr so coefficient sweeps don't collide on
+        # the saved-folder name (0.001 ≠ 0.005 ≠ 0.01 — a previous int(*100) collapsed all three).
         version = [f"v{self.version}"] if self.version > 0 else []
         bottleneck = [f"b{self.bottleneck}"] if self.kind in ("mixed", "combined") else []
         topk = [f"k{self.k}"] if self.kind == "topk" else []
+        hoyer = f"h{self.hoyer:g}".replace(".", "p")                        # e.g. 0.001 → "h0p001"
         return "-".join([
             self.kind, *version,
-            f"l{self.layer:02d}", f"x{self.expansion}", *bottleneck, *topk, f"h{int(self.hoyer*100)}",
+            f"l{self.layer:02d}", f"x{self.expansion}", *bottleneck, *topk, hoyer,
             *self.tags,
         ])
 
@@ -140,7 +143,12 @@ class Autoencoder(nn.Module):
         config = Config(**json.loads(pathlib.Path(config_path).read_text()))
         autoencoder = Autoencoder._subclasses[(kind, version)](config)
 
-        load_model(autoencoder, str(model_path), strict=False)
+        # ``strict=False`` lets old checkpoints load when the AE class has gained parameters
+        # (e.g. ``offset`` was added to Mixed mid-project). New params keep their init values.
+        # We surface missing/unexpected keys so silent shape-mismatches are visible.
+        missing, unexpected = load_model(autoencoder, str(model_path), strict=False)
+        if missing or unexpected:
+            print(f"[Autoencoder.load] {name}: missing={missing} unexpected={unexpected}", flush=True)
         return autoencoder
 
     @abstractmethod
