@@ -23,11 +23,12 @@ export const loadFeather = async (url) =>
 const Q = 1 / 32767;
 
 /**
- * Dequantize a manifold composite. xyz is already centred + unit-ball scaled
- * by the renderer; we just float-cast it. Hover context lives in `feather.context`
- * (flat Uint16 codes into `meta.vocab`) with `meta.context_stride` per sample.
+ * Dequantize a manifold composite. Per-composite metadata (`origin`,
+ * `intensity_min/max`) supplies the inverse transform; the global `vocab`
+ * (token strings indexed by id) and the feather's `context` column drive
+ * the hover tooltip.
  */
-export function dequantize(feather, meta) {
+export function dequantize(feather, meta, vocab) {
   const n = feather.x.length;
   const xyz = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
@@ -40,8 +41,8 @@ export function dequantize(feather, meta) {
     xyz,
     intensity: feather.intensity,
     contextCodes: feather.context,
-    contextStride: meta.context_stride,
-    vocab: meta.vocab,
+    contextStride: feather.context.length / n,
+    vocab,
     origin: meta.origin,
   };
 }
