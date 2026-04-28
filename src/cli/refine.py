@@ -24,7 +24,7 @@ from pathlib import Path
 from loguru import logger
 
 CLAUDE = os.environ["CLAUDE_CODE_EXECPATH"]
-REPO = Path(__file__).resolve().parents[3]                                   # src/cli/refine.py → repo root
+REPO = Path(__file__).resolve().parents[2]                                   # src/cli/refine.py → repo root
 TARGET_SCORE = 9
 MAX_CYCLES = 6
 MODEL = "sonnet"
