@@ -1,19 +1,15 @@
 <script>
   import Manifold3D from "./Manifold3D.svelte";
   import { dataUrl } from "../lib/data.js";
-  import { loadFeather, loadContextBin, dequantize } from "../lib/feather.js";
+  import { loadFeather, dequantize } from "../lib/feather.js";
 
   let { paddedId, meta } = $props();
   let points = $state(null);
 
   $effect(() => {
     let cancelled = false;
-    Promise.all([
-      loadFeather(dataUrl(`composite_${paddedId}.feather`)),
-      loadContextBin(dataUrl(`composite_${paddedId}_ctx.bin`)),
-    ]).then(([feather, ctx]) => {
-      if (!cancelled) points = dequantize(feather, ctx, meta);
-    });
+    loadFeather(dataUrl(`composite_${paddedId}.feather`))
+      .then((feather) => { if (!cancelled) points = dequantize(feather, meta); });
     return () => { cancelled = true; };
   });
 </script>

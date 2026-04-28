@@ -23,7 +23,6 @@ rsync -a --delete \
   --include="similarity.json" \
   --include="composite_*.feather" \
   --include="composite_*.json" \
-  --include="composite_*_ctx.bin" \
   --exclude="*" \
   "$SRC/" "$DST/"
 

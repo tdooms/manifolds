@@ -65,9 +65,9 @@ class Manifold:
 
         Wire format:
           ``composite_NNNNN.feather``: int16 xyz (centred + unit-ball scaled here),
-              uint8 intensity rescaled into ``[intensity_min, intensity_max]``.
-          ``composite_NNNNN_ctx.bin``: flat uint16 buffer, length ``k * (2·hover_context+1)``,
-              indices into per-composite ``vocab``. Centre token at ``stride >> 1``.
+              uint8 intensity rescaled into ``[intensity_min, intensity_max]``, and a
+              FixedSizeList<UInt16, 2·hover_context+1> ``context`` column of vocab codes
+              (centre token at ``stride >> 1``).
           ``composite_NNNNN.json``: eigvals, vocab, origin (data-zero in unit-ball coords),
               intensity range, signed-h histogram, top-K tokens with ±context surroundings.
         """
@@ -94,9 +94,8 @@ class Manifold:
             i_range = max(i_max - i_min, 1e-12)
             intensity_q = ((intensity - i_min) / i_range * 255).round().clamp(0, 255).to(torch.uint8).numpy()
 
-            # Per-row hover context: ±hover_context tokens around each sample, packed
-            # into a sister `*_ctx.bin` (flat uint16) — keeps the feather minimal and
-            # sidesteps Arrow's nested-list types in JS.
+            # Per-row hover context: ±hover_context tokens around each sample, shipped
+            # as a FixedSizeList<UInt16> column (Arrow JS exposes the flat backing buffer).
             stride = 2 * hover_context + 1
             offsets = torch.arange(-hover_context, hover_context + 1)
             ctx_pos = (pos[:, None] + offsets[None, :]).clamp(0, seq_len - 1)
@@ -111,9 +110,10 @@ class Manifold:
                 "y": xyz_q[:, 1],
                 "z": xyz_q[:, 2],
                 "intensity": intensity_q,
+                "context": pl.Series("context", codes_2d.tolist(),
+                                     dtype=pl.Array(pl.UInt16, stride)),
             }).write_ipc(directory / f"composite_{composite_id:05d}.feather",
                           compat_level=pl.CompatLevel.oldest())
-            (directory / f"composite_{composite_id:05d}_ctx.bin").write_bytes(codes_2d.tobytes())
 
             # Histogram across the full streamed cache (not the importance-sampled subset).
             counts, edges = torch.histogram(self.h[:, idx].cpu(), bins=hist_bins)
