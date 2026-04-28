@@ -11,7 +11,10 @@ import { BASE, NAME } from "../src/lib/data.js";
 
 const ROOT = `/home/thomas/bae/artifacts/manifolds/${BASE}/${NAME}`;
 
-const loadFeather = (path) => parseIPC(readFileSync(path).buffer);
+const loadFeather = (path) => {
+  const buf = readFileSync(path);                                       // node Buffer slice over a possibly-larger ArrayBuffer
+  return parseIPC(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+};
 const loadJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 
 const index = loadJson(join(ROOT, "index.json"));

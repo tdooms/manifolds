@@ -59,7 +59,6 @@ def main(cfg: DictConfig) -> None:
         total_steps=cfg.steps,
         mask_fn=importance,
         warmup=cfg.sparsifier.warmup,
-        finetune=cfg.sparsifier.finetune,
     )
 
     progress = tqdm(zip(range(cfg.steps), cache), total=cfg.steps)

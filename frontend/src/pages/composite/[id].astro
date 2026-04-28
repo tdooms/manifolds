@@ -1,6 +1,6 @@
 ---
 import Layout from "../../layouts/Default.astro";
-import CompositeView from "../../components/CompositeView.svelte";
+import ManifoldScene from "../../components/ManifoldScene.svelte";
 import Histogram from "../../components/Histogram.svelte";
 import Spectrum from "../../components/Spectrum.svelte";
 import TokenGrid from "../../components/TokenGrid.svelte";
@@ -54,7 +54,7 @@ const spectrum = meta.eigvals.filter((v) => Math.abs(v) > 1e-3 * peak).sort((a, 
     </aside>
 
     <section class="relative bg-base-200/40">
-      <CompositeView client:only="svelte" paddedId={paddedId} meta={meta} />
+      <ManifoldScene client:only="svelte" transition:persist="manifold-scene" />
     </section>
 
     <aside class="border-l border-base-300 p-3 overflow-y-auto space-y-3">

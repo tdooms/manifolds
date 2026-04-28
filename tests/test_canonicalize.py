@@ -98,7 +98,7 @@ def test_sparsifier_picks_by_canonical_d():
         ae.left.weight[idx] *= 0.01
         ae.right.weight[idx] *= 0.01
 
-    sp = Sparsifier([ae.down], nnz=0.5, total_steps=4, warmup=0.0, finetune=0.0)
+    sp = Sparsifier([ae.down], nnz=0.5, total_steps=4, warmup=1.0)
     # mask reflects |D| (phantoms can win)
     sp.step()
     mask_pre_active = sp.items[0][1].clone()

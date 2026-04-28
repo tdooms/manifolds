@@ -117,6 +117,7 @@
       intAttr.needsUpdate = true;
       if (t >= 1) trans = null;
     }
+    pickFromPending();
     controls.update();
     renderer.render(scene, camera);
     requestAnimationFrame(tick);
@@ -147,9 +148,16 @@
 
   const _vp = new THREE.Matrix4();
   const _v = new THREE.Vector3();
+  let pending = null;                       // pointer event awaiting next rAF tick
 
   function onPointerMove(e) {
-    if (!posAttr) return;
+    pending = e;
+  }
+
+  function pickFromPending() {
+    if (!pending || !posAttr) return;
+    const e = pending;
+    pending = null;
     const rect = canvas.getBoundingClientRect();
     const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -171,10 +179,9 @@
     if (bestDist2 < tol2) {
       const stride = points.contextStride;
       const start = bestI * stride;
-      const center = stride >> 1;
       const tokens = new Array(stride);
       for (let i = 0; i < stride; i++) tokens[i] = points.vocab[points.contextCodes[start + i]];
-      hover = { tokens, center };
+      hover = { tokens, center: stride >> 1 };
       tooltipPos = { x: e.clientX + 10, y: e.clientY + 10 };
     } else {
       hover = null;

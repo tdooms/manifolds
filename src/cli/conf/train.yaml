@@ -27,8 +27,7 @@ seed: 0                   # streaming dataset shuffle + cache shuffle buffer
 
 sparsifier:
   nnz: 1.0                # fraction of D weights kept (final target after warmup); 1.0 = off
-  warmup: 0.5             # anneal mask over the first <warmup> fraction of training
-  finetune: 0.2           # freeze mask in the last <finetune> fraction of training
+  warmup: 0.9             # anneal during first <warmup> fraction; freeze for the remainder
 
 project: null             # wandb project; null disables wandb logging
 push_to_hub: false

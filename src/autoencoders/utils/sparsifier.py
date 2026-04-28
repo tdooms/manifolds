@@ -1,11 +1,11 @@
 """Magnitude top-k sparsity with a scheduler-style API. Kept fraction anneals ``1.0 → nnz``
-over a ``warmup`` window, re-picks the mask every step until ``finetune``, then freezes.
+over a ``warmup`` window, then freezes automatically — no mid-phase mask churn.
 """
 import torch
 from torch import nn
 from torch.nn.utils import parametrize
 
-POWER = 5.0                                                                 # (1-t)^POWER decay; higher = gentler landing
+POWER = 4.0                                                                 # (1-t)^POWER decay; higher = gentler landing
 
 
 def topk_mask(w, k):
@@ -24,12 +24,10 @@ class _Mask(nn.Module):
 
 
 class Sparsifier:
-    def __init__(self, linears, nnz, total_steps,
-                 mask_fn=topk_mask, warmup=0.2, finetune=0.2):
+    def __init__(self, linears, nnz, total_steps, mask_fn=topk_mask, warmup=0.9):
         self.mask_fn = mask_fn
         self.target_nnz = nnz
-        self.warmup_end = int(warmup * total_steps)
-        self.finetune_start = int((1 - finetune) * total_steps)
+        self.warmup_end = int(warmup * total_steps)                         # mask frozen for [warmup_end, total]
         self._step = 0
         self.items = []
         if nnz >= 1.0:
@@ -47,9 +45,9 @@ class Sparsifier:
     @torch.no_grad()
     def step(self):
         self._step += 1
-        if self._step >= self.finetune_start:
+        if self._step > self.warmup_end:                                    # frozen past warmup_end
             return
-        t = min(1.0, self._step / max(1, self.warmup_end))
+        t = self._step / self.warmup_end                                    # final update at t=1 lands on target
         keep_frac = self.target_nnz + (1 - self.target_nnz) * (1 - t) ** POWER
         for _, mask, w in self.items:
             k = round(w.numel() * keep_frac)
