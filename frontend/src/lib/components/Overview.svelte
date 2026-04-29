@@ -36,7 +36,7 @@
     // Importance is heavy-tailed: sqrt compresses the long tail; modest
     // amplitude so dots stay readable rather than showy.
     const impMax = Math.max(...data.map((d) => d.value[6]));
-    const symSize = (val) => 2 + 6 * Math.sqrt(val[6] / impMax);
+    const symSize = (val) => 2.4 + 7.2 * Math.sqrt(val[6] / impMax);
     chart.set({
       backgroundColor: "transparent",
       animationDuration: 350,
@@ -47,13 +47,13 @@
         textStyle: { color: t.baseContent, fontSize: 12 },
         padding: [8, 12],
         formatter: (p) => {
-          const imp = p.value[6];
-          const fmt = imp >= 1 ? imp.toFixed(2) : imp >= 0.01 ? imp.toFixed(3) : imp.toExponential(1);
+          const pct = p.value[6] * 100;
+          const fmt = pct >= 100 ? pct.toFixed(0) : pct >= 1 ? pct.toFixed(1) : pct.toFixed(2);
           return `<b>composite ${p.value[3]}</b><br>` +
             `<span style="color:${t.muted}">density</span> ${p.value[4].toFixed(3)}<br>` +
             `<span style="color:${t.muted}">rank</span> ${p.value[5].toFixed(2)}<br>` +
             `<span style="color:${t.muted}">support</span> ${p.value[2]}<br>` +
-            `<span style="color:${t.muted}">importance</span> ${fmt}× uniform`;
+            `<span style="color:${t.muted}">importance</span> ${fmt}%`;
         },
       },
       xAxis: {

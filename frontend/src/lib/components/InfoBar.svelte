@@ -2,24 +2,19 @@
   import { base } from "$app/paths";
   import { page } from "$app/state";
   import { BASE, NAME } from "$lib/data.js";
-  import HelpPopover from "./HelpPopover.svelte";
 
-  let isComposite = $derived(page.url.pathname.includes("/composite/"));
   let view = $derived(page.url.searchParams.get("view") === "umap" ? "umap" : "scatter");
 
   let stats = $derived.by(() => {
-    if (!isComposite || !page.data?.meta || !page.data?.index) return null;
-    const id = page.data.meta.composite_id;
-    const idx = page.data.index;
-    const importancePct = idx.importance[id] * idx.ids.length * 100;
-    const fmt = importancePct >= 100 ? importancePct.toFixed(0)
-              : importancePct >= 1   ? importancePct.toFixed(1)
-                                     : importancePct.toFixed(2);
+    const m = page.data?.meta, idx = page.data?.index;
+    if (!m || !idx) return null;
+    const id = m.composite_id;
+    const pct = idx.importance[id] * idx.ids.length * 100;
     return {
       density: idx.density[id].toFixed(3),
       rank: idx.eff_rank[id].toFixed(2),
       support: idx.nnz[id],
-      importance: `${fmt}%`,
+      importance: pct >= 100 ? `${pct.toFixed(0)}%` : pct >= 1 ? `${pct.toFixed(1)}%` : `${pct.toFixed(2)}%`,
     };
   });
 </script>
@@ -30,7 +25,7 @@
   <span class="font-mono text-xs text-base-content/70">{BASE}</span>
   <span class="text-base-content/30">·</span>
   <span class="font-mono text-xs text-base-content/70 truncate max-w-[22rem]">{NAME}</span>
-  {#if isComposite}
+  {#if stats}
     <span class="text-base-content/30">·</span>
     <span class="font-mono">{page.params.id}</span>
   {/if}
@@ -48,19 +43,19 @@
         {#each ["scatter", "umap"] as v}
           <a
             href="{base}/{v === 'scatter' ? '' : `?view=${v}`}"
-            class="join-item btn btn-xs normal-case font-normal {view === v ? 'btn-primary' : 'btn-ghost'}">
-            {v}
-          </a>
+            class="join-item btn btn-xs normal-case font-normal {view === v ? 'btn-primary' : 'btn-ghost'}">{v}</a>
         {/each}
       </div>
     {/if}
-    <HelpPopover>
-      <p class="font-medium text-base-content mb-2">what's measured?</p>
-      <p><b>density</b> · Hoyer of <code>h(x) = xᵀBx</code> across the cache stream. 0 = sparse / selective firing, 1 = uniform.</p>
-      <p class="mt-2"><b>rank</b> · effective rank of the bilinear form <code>B</code>: <code>(Σ|λ|)² / Σλ²</code>.</p>
-      <p class="mt-2"><b>support</b> · number of encoder features composing this bilinear form (nnz of <code>down[k]</code>).</p>
-      <p class="mt-2"><b>importance</b> · Wick-corrected self-Gram <code>tr(B)² + 2‖B‖²_F</code>, normalised so the mean composite reads <b>100%</b>.</p>
-      <p class="mt-2 text-base-content/60">3D scene samples are reservoir-weighted by <code>(‖feats‖+ε)⁴</code> (A-ES), so the cloud reads denser at the tails than uniform sampling would.</p>
-    </HelpPopover>
+    <details class="dropdown dropdown-end">
+      <summary class="btn btn-ghost btn-xs btn-circle text-base-content/50">?</summary>
+      <div class="dropdown-content z-20 mt-2 w-80 p-4 bg-base-100 border border-base-200 rounded-lg shadow-lg text-xs leading-relaxed text-base-content/80">
+        <p><b>density</b> Hoyer of <code>h(x) = xᵀBx</code>; 0 = sparse, 1 = uniform.
+        <b>rank</b> <code>(Σ|λ|)² / Σλ²</code>.
+        <b>support</b> # encoder features in <code>down[k]</code>.
+        <b>importance</b> Wick self-Gram <code>tr(B)² + 2‖B‖²_F</code>; 100% = mean.</p>
+        <p class="mt-2 text-base-content/60">3D samples are reservoir-weighted by <code>(‖feats‖+ε)⁴</code> (A-ES) — points away from origin are over-represented.</p>
+      </div>
+    </details>
   </div>
 </header>

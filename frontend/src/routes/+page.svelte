@@ -1,9 +1,7 @@
 <script>
-  import { base } from "$app/paths";
   import { page } from "$app/state";
   import Overview from "$lib/components/Overview.svelte";
-  import Stats from "$lib/components/Stats.svelte";
-  import { padId } from "$lib/data.js";
+  import CompositeList from "$lib/components/CompositeList.svelte";
 
   let { data } = $props();
   let index = $derived(data.index);
@@ -22,44 +20,46 @@
     return c;
   }));
 
-  let sidebar = $derived(curated
-    ? curated.map((p) => ({ id: p.id, label: p.label }))
-    : index.ids.map((id) => ({ id, density: index.density[id] }))
-        .sort((a, b) => a.density - b.density).slice(0, 50)
-        .map((c) => ({ id: c.id, label: c.density.toFixed(3) })));
+  let sidebar = $derived(curated ?? [...index.ids]
+    .sort((a, b) => index.density[a] - index.density[b]).slice(0, 50)
+    .map((id) => ({ id, label: index.density[id].toFixed(3) })));
 
-  const labels = {
-    scatter: { x: "density", y: "rank" },
-    umap: { x: "UMAP-1", y: "UMAP-2" },
-  };
+  let summary = $derived.by(() => {
+    const ids = index.ids, m = ids.length;
+    const med = (f) => ids.map(f).sort((a, b) => a - b)[m >> 1];
+    const maxImp = Math.max(...ids.map((id) => index.importance[id])) * m * 100;
+    return [
+      ["composites", m.toLocaleString()],
+      ["density (median)", med((id) => index.density[id]).toFixed(3)],
+      ["rank (median)", med((id) => index.eff_rank[id]).toFixed(2)],
+      ["support (median)", med((id) => index.nnz[id]).toString()],
+      ["importance · max", `${maxImp.toFixed(0)}%`],
+    ];
+  });
+
+  const labels = { scatter: { x: "density", y: "rank" }, umap: { x: "UMAP-1", y: "UMAP-2" } };
 </script>
 
 <svelte:head><title>bae · overview</title></svelte:head>
 
 <div class="grid grid-cols-[14rem_1fr_28rem] grid-rows-1 h-full divide-x divide-base-200">
-  <aside class="flex flex-col gap-2 px-4 py-3 overflow-hidden min-h-0">
-    <h2 class="text-[11px] uppercase tracking-wider text-base-content/40">
-      {curated ? "curated · " : "lowest density · top "}{sidebar.length}
-    </h2>
-    <ul class="flex flex-col gap-0.5 font-mono text-sm overflow-y-auto flex-1 min-h-0">
-      {#each sidebar as c}
-        <li class="[content-visibility:auto] [contain-intrinsic-size:auto_28px]">
-          <a
-            href="{base}/composite/{padId(c.id)}"
-            class="flex items-baseline justify-between gap-3 px-3 py-1.5 rounded-md hover:bg-base-200 transition-colors">
-            <span>{padId(c.id)}</span>
-            <span class="text-xs text-base-content/50 truncate">{c.label}</span>
-          </a>
-        </li>
-      {/each}
-    </ul>
-  </aside>
+  <CompositeList
+    title={`${curated ? "curated" : "lowest density"} · top ${sidebar.length}`}
+    items={sidebar} />
 
   <section class="p-6 min-h-0">
     <Overview {composites} xLabel={labels[view].x} yLabel={labels[view].y} />
   </section>
 
-  <aside class="px-6 py-6 overflow-hidden min-h-0">
-    <Stats {index} />
+  <aside class="flex flex-col gap-3 px-6 py-6 overflow-hidden min-h-0">
+    <h2 class="text-[11px] uppercase tracking-wider text-base-content/40">model summary</h2>
+    <dl class="flex flex-col gap-1.5 text-sm tabular-nums">
+      {#each summary as [label, value]}
+        <div class="flex items-baseline justify-between gap-3">
+          <dt class="text-base-content/60">{label}</dt>
+          <dd class="font-mono">{value}</dd>
+        </div>
+      {/each}
+    </dl>
   </aside>
 </div>
