@@ -6,7 +6,7 @@ import { base } from "$app/paths";
  * (the dev-time symlink under `static/`).
  */
 export const BASE = "qwen3.5-0.8b";
-export const NAME = "mixed-decorr-v2-l18-x16-h3e-1-final";
+export const NAME = "production/mixed-v2-l18-x16-b8-h3e-1";
 
 const root = import.meta.env.VITE_DATA_URL ?? `${base}/data/${BASE}/${NAME}`;
 

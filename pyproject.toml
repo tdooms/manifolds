@@ -52,7 +52,7 @@ select = ["E", "W", "F", "I", "N", "UP", "B", "SIM", "PERF", "RUF"]
 ignore = [
     "E731",                 # lambda assignments are sometimes legit
     "B008",                 # function call in default arg (field(default_factory=...) etc.)
-    "N803", "N806",         # math-convention single-letter names — we still allow b/t/d/etc. lowercase
+    "N803",                 # function args may keep math-convention names; locals must be lowercase
     "RUF001", "RUF002", "RUF003",  # ambiguous-unicode checks — math symbols (×, λ, ⟂) are intentional
     "RUF012",               # mutable class default — research code, fine
     "SIM108",               # ternary-over-if — sometimes the if reads better
@@ -73,6 +73,7 @@ prepare = "cli.prepare:main"
 plot = "cli.plot:main"
 render = "cli.render:main"
 curate = "cli.curate:main"
+dashboard = "cli.dashboard:main"
 refine = "cli.refine:main"
 
 [build-system]
