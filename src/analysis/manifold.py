@@ -102,7 +102,7 @@ class Manifold:
         h_max = torch.full((m,), float("-inf"), device=device)
         h_sq_sum = torch.zeros(m, device=device)
         h_abs_sum = torch.zeros(m, device=device)
-        mean_norm = torch.zeros(m, device=device)
+        intensity_sum = torch.zeros(m, device=device)                              # for A-ES weight floor
         n_tokens = 0
         for _, (acts, _, _) in tqdm(zip(range(steps), iter(cache)),
                                     total=steps, desc="stats"):
@@ -111,13 +111,15 @@ class Manifold:
             for cs in range(0, m, chunk):
                 ce = min(cs + chunk, m)
                 proj = einsum(x, u_top[cs:ce], "n a, m a k -> n m k")
-                h = einsum(proj, l_top[cs:ce], proj, "n m k, m k, n m k -> n m")
+                lam = l_top[cs:ce]
+                h = einsum(proj, lam, proj, "n m k, m k, n m k -> n m")
+                intensity = einsum(proj, lam.abs(), proj, "n m k, m k, n m k -> n m")
                 h_min[cs:ce] = torch.minimum(h_min[cs:ce], h.amin(0))
                 h_max[cs:ce] = torch.maximum(h_max[cs:ce], h.amax(0))
                 h_sq_sum[cs:ce] += h.square().sum(0)
                 h_abs_sum[cs:ce] += h.abs().sum(0)
-                mean_norm[cs:ce] += proj[:, :, :3].norm(dim=-1).sum(0)
-        mean_norm = (mean_norm / n_tokens).clamp_min(1e-8)
+                intensity_sum[cs:ce] += intensity.sum(0)
+        mean_intensity = (intensity_sum / n_tokens).clamp_min(1e-8)
 
         edges = torch.linspace(0, 1, hist_bins + 1, device=device).unsqueeze(0)
         edges = h_min.unsqueeze(1) + edges * (h_max - h_min).unsqueeze(1)
@@ -141,13 +143,17 @@ class Manifold:
                 proj = einsum(x, u_top[cs:ce], "n a, m a k -> n m k")               # (n, c, K)
                 lam = l_top[cs:ce]
                 h = einsum(proj, lam, proj, "n m k, m k, n m k -> n m")            # signed xᵀBx
+                intensity = einsum(proj, lam.abs(), proj, "n m k, m k, n m k -> n m")  # xᵀ|B|x ≥ 0
                 feats = proj[:, :, :3]                                              # top-3 by |λ|
 
                 bin_idx = ((h - h_min[cs:ce]) / bin_step[cs:ce]).long().clamp(0, hist_bins - 1).T.contiguous()
                 h_counts[cs:ce].scatter_add_(
                     1, bin_idx, torch.ones_like(bin_idx, dtype=torch.int64))
 
-                weight = (feats.norm(dim=-1) + mean_norm[cs:ce]).pow(4)
+                # A-ES weight: intensity² with a mean floor. Biases sampling
+                # toward tokens that activate the form's eigenstructure (any
+                # direction), regardless of sign-cancellation in `h`.
+                weight = (intensity + mean_intensity[cs:ce]).square()
                 new_keys = torch.rand(n, ce - cs, device=device).log() / weight     # (n, c)
 
                 cand_keys = torch.cat([heap_keys[cs:ce].T, new_keys], dim=0)        # (k+n, c)

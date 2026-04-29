@@ -25,11 +25,13 @@
 </section>
 
 <section class="flex flex-col gap-2">
-  <h3 class="text-[11px] uppercase tracking-wider text-base-content/40">firing distribution · h = xᵀBx</h3>
+  <h3 class="text-[11px] uppercase tracking-wider text-base-content/40">firing distribution</h3>
   <div class="h-36"><Histogram counts={meta.histogram.counts} edges={meta.histogram.edges} /></div>
 </section>
 
 <section class="flex flex-col gap-2 flex-1 min-h-0">
-  <h3 class="text-[11px] uppercase tracking-wider text-base-content/40">top activations · ±h</h3>
+  <h3 class="text-[11px] uppercase tracking-wider text-base-content/40">
+    top activations <span class="text-base-content/30 normal-case tracking-normal">(relative)</span>
+  </h3>
   <div class="flex-1 min-h-0 overflow-hidden"><TopActivations {points} top={6} /></div>
 </section>

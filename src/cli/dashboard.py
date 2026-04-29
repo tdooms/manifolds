@@ -255,7 +255,7 @@ def main() -> None:
     eigvals, Utop, Ltop = topk_eigh(ChunkedForms(), TOPK, chunk=128)
     logger.info(f"eigh + top-{TOPK} done   cum {time.time()-t0:.1f}s")
 
-    m_obj = Manifold(ae, cache, Utop, Ltop, eigvals, steps=STEPS)
+    m_obj = Manifold(ae, cache, Utop, Ltop, eigvals, steps=STEPS, k=2**15)
     logger.info(f"streamed cache, k={m_obj.feats.shape[1]} × {m}   cum {time.time()-t0:.1f}s")
 
     out = MANIFOLDS / base / name

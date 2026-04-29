@@ -107,61 +107,93 @@ node test/test_feather.mjs                         # data-contract test
 
 ## Paper experiments
 
-All on `kind=mixed` (production) at Qwen3.5-0.8B layer 18 unless overridden. Each run targets ~15 min at `steps=1024, batch_size=64` (so a 6-run sweep is ~1.5 hr).
+All at Qwen3.5-0.8B unless noted, `steps=1024`, `data.batch_size=32`, default `penalty=0.1` and `nnz=0.001` from the yaml. Each 1024-step run is ~15 min on a 4080.
 
-**Hoyer sweep** — replaces paper Figure 6 / 7 mixed columns:
+### Sweeps figure
+
+The two-panel figure rendered by [src/figures/sweeps.py](src/figures/sweeps.py) needs three things:
+
+1. Per-layer activation caches (only layer 18 currently exists).
+2. Layer-sweep checkpoints — 3 kinds × 12 layers.
+3. Hoyer-sweep checkpoints — 2 kinds × 11 hoyer values at layer 18.
+
+The figure currently renders mock data; falls back to `LAYER_MOCK` / `HOYER_MOCK` per cell when a checkpoint or cache is missing.
+
+**Step 1 — pre-harvest activation caches** (~5.5 hr, ~16 GB each)
 
 ```bash
-uv run train --multirun \
-  activations=_activations/qwen3.5-0.8b-l18-mlp \
-  autoencoder.kind=mixed autoencoder.expansion=16 autoencoder.bottleneck=8 \
-  autoencoder.hoyer=0,0.03,0.1,0.3,1,3 \
-  sparsifier.nnz=0.001 steps=1024 'autoencoder.tags=[hsweep]' project=bae
+for L in 0 2 4 6 8 10 12 14 16 20 22; do uv run extract layer=$L; done
 ```
 
-**Architecture sweep** — bottleneck × expansion. x32/b8 OOMs on a 16 GB 4080, so vary the two dimensions separately. The two arms get distinct tags so the shared `(x=16, b=8)` cell doesn't trigger the no-overwrite assert:
+Each cache holds `1024 × 32 × 256 ≈ 8 M` tokens — exactly enough for one 1024-step training run. Layer 18 already exists at `_activations/qwen3.5-0.8b-l18-mlp/`.
+
+**Step 2 — layer sweep** (3 kinds × 12 layers = 36 runs, ~9 hr)
 
 ```bash
-# Vary expansion at b=8 — saves to ...-esweep
+# Mixed (with the closed-form decorrelation penalty enabled by yaml default)
 uv run train --multirun \
-  activations=_activations/qwen3.5-0.8b-l18-mlp \
-  autoencoder.kind=mixed autoencoder.bottleneck=8 \
-  autoencoder.expansion=8,16,24 \
-  autoencoder.hoyer=0.3 sparsifier.nnz=0.001 steps=1024 \
-  'autoencoder.tags=[esweep]' project=bae
-
-# Vary bottleneck at x=16 — saves to ...-bsweep
-uv run train --multirun \
-  activations=_activations/qwen3.5-0.8b-l18-mlp \
-  autoencoder.kind=mixed autoencoder.expansion=16 \
-  autoencoder.bottleneck=2,4,8,16 \
-  autoencoder.hoyer=0.3 sparsifier.nnz=0.001 steps=1024 \
-  'autoencoder.tags=[bsweep]' project=bae
-```
-
-**Layer sweep** — live mode, no disk caches (caching every layer at the same `1024 × 64 × 256` budget would be 24 × ~32 GB ≈ 768 GB; live mode trades that disk for an extra LLM forward per training step):
-
-```bash
-uv run train --multirun \
-  hook_layer=2,6,10,14,18,22 \
+  layer=0,2,4,6,8,10,12,14,16,18,20,22 \
   autoencoder.kind=mixed autoencoder.expansion=16 autoencoder.bottleneck=8 \
-  autoencoder.hoyer=0.3 sparsifier.nnz=0.001 steps=1024 \
+  autoencoder.hoyer=0.3 'autoencoder.tags=[lsweep]' project=bae
+
+# Vanilla (no D bottleneck)
+uv run train --multirun \
+  layer=0,2,4,6,8,10,12,14,16,18,20,22 \
+  autoencoder.kind=vanilla autoencoder.expansion=16 \
+  autoencoder.hoyer=0.3 'autoencoder.tags=[lsweep]' project=bae
+
+# Top-K SAE baseline (k=64, no Hoyer in loss)
+uv run train --multirun \
+  layer=0,2,4,6,8,10,12,14,16,18,20,22 \
+  autoencoder.kind=topk autoencoder.expansion=16 autoencoder.k=64 \
   'autoencoder.tags=[lsweep]' project=bae
 ```
 
-No `activations=` → live mode. ~22 min × 6 layers ≈ 2.2 hr (LLM forward adds ~50% per step).
+Resolves cache automatically via `_activations/qwen3.5-0.8b-l<NN>-mlp` (set in train flow); each saves to `<kind>-v2-l<NN>-...-lsweep`.
 
-**Seed sweep** — same hparams, different seeds, to measure cross-run reconstruction similarity (matches paper §4.3 Frobenius-similarity story for `mixed`). Distinct `tags=[s{N}]` per run prevents save-folder collision (`Config.name` doesn't include `seed`):
+**Step 3 — hoyer sweep at layer 18** (2 kinds × 11 hoyers = 22 runs, ~5.5 hr)
 
 ```bash
+# Mixed
 uv run train --multirun \
   activations=_activations/qwen3.5-0.8b-l18-mlp \
   autoencoder.kind=mixed autoencoder.expansion=16 autoencoder.bottleneck=8 \
-  autoencoder.hoyer=0.3 sparsifier.nnz=0.001 steps=1024 \
-  seed=0,1,2 'autoencoder.tags=[s${seed}]' project=bae
+  autoencoder.hoyer=0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0 \
+  'autoencoder.tags=[hsweep]' project=bae
+
+# Vanilla
+uv run train --multirun \
+  activations=_activations/qwen3.5-0.8b-l18-mlp \
+  autoencoder.kind=vanilla autoencoder.expansion=16 \
+  autoencoder.hoyer=0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0 \
+  'autoencoder.tags=[hsweep]' project=bae
 ```
 
-3 × ~15 min ≈ 45 min. Saves to `mixed-v2-l18-x16-b8-h3e-1-s0`, `…-s1`, `…-s2`.
+Granularity matches `HOYERS = (0.0, 0.1, …, 1.0)` in [src/figures/sweeps.py](src/figures/sweeps.py).
+
+**Step 4 — render**
+
+```bash
+uv run plot sweeps -r        # -r ignores the figure cache and rebuilds from the new checkpoints
+```
+
+**Total budget**: pre-harvest ~5.5 hr + layer sweep ~9 hr + hoyer sweep ~5.5 hr ≈ **20 hr**.
+
+#### Conflict cleanup before launching
+
+The pre-penalty `*-hsweep` and `*-bsweep` checkpoints are still in `_weights/qwen3.5-0.8b/`. With the new naming (penalty no longer in path), the new sweeps would land on the same paths — `train.py`'s no-overwrite assert blocks. Move them aside first:
+
+```bash
+mkdir -p _weights/qwen3.5-0.8b/old
+mv _weights/qwen3.5-0.8b/mixed-v2-l18-*-{bsweep,esweep,hsweep} \
+   _weights/qwen3.5-0.8b/mixed-v2-l18-x16-b8-h3e-1-s{0,1,2} \
+   _weights/qwen3.5-0.8b/old/ 2>/dev/null || true
+```
+
+### Other sweeps (deferred)
+
+- **Architecture sweep** (`esweep` / `bsweep`) — paused; sweeps figure doesn't need it. Old commands at git history.
+- **Seed sweep** (`s0` / `s1` / `s2`) — paused until sweeps figure is locked.
 
 ## Privileged weights
 
