@@ -278,15 +278,22 @@ def main() -> None:
     logger.info(f"UMAP done   cum {time.time()-t0:.1f}s")
 
     # Columnar index.feather: 75% smaller on the wire than the old dict-of-dicts.
-    pl.DataFrame({
-        "id": composite_ids,
-        "density": density.float().tolist(),
-        "eff_rank": eff_ranks.float().tolist(),
-        "importance": importance.float().tolist(),
-        "nnz": [int(nnz_per[c].item()) for c in composite_ids],
-        "umap_x": umap2[:, 0].tolist(),
-        "umap_y": umap2[:, 1].tolist(),
-    }).write_ipc(out / "index.feather", compat_level=pl.CompatLevel.oldest())
+    # Explicit dtypes — polars defaults `int` to Int64, which Arrow JS surfaces
+    # as BigInt and crashes the frontend's `Math.min(...)` on number columns.
+    pl.DataFrame(
+        {
+            "id": composite_ids,
+            "density": density.float().tolist(),
+            "eff_rank": eff_ranks.float().tolist(),
+            "importance": importance.float().tolist(),
+            "nnz": [int(nnz_per[c].item()) for c in composite_ids],
+            "umap_x": umap2[:, 0].tolist(),
+            "umap_y": umap2[:, 1].tolist(),
+        },
+        schema={"id": pl.UInt32, "density": pl.Float32, "eff_rank": pl.Float32,
+                "importance": pl.Float32, "nnz": pl.UInt16,
+                "umap_x": pl.Float32, "umap_y": pl.Float32},
+    ).write_ipc(out / "index.feather", compat_level=pl.CompatLevel.oldest())
     (out / "index.json").write_text(json.dumps(
         {"model_name": model_name, "autoencoder": name, "n_composites": m}, indent=2))
 

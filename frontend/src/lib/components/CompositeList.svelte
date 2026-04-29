@@ -18,6 +18,7 @@
       <li class="[content-visibility:auto] [contain-intrinsic-size:auto_44px]">
         <a
           href="{base}/composite/{padId(c.id)}"
+          data-sveltekit-preload-data="hover"
           class="group flex items-center gap-3 pl-4 pr-3 py-2.5 hover:bg-base-200 transition-colors duration-100">
           <span class="text-[11px] font-mono tabular-nums text-base-content/25 w-5 text-right shrink-0 group-hover:text-primary transition-colors">
             {i + 1}

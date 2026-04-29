@@ -7,7 +7,7 @@
 let _ctx;
 const hex = (n) => Math.round(n).toString(16).padStart(2, "0");
 const toHex = (css) => {
-  if (!_ctx) _ctx = document.createElement("canvas").getContext("2d");
+  if (!_ctx) _ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   _ctx.fillStyle = "#fff";                                              // fallback if css is invalid
   _ctx.fillRect(0, 0, 1, 1);
   _ctx.fillStyle = css;

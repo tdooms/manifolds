@@ -18,8 +18,11 @@ export const load = async ({ fetch }) => {
   // app already consumes (`index.density[id]` etc.). The wire is small (~116 KB
   // at 8K composites); the dicts live only in memory.
   const cols = parseIPC(idxBuf);
-  const ids = Array.from(cols.id);
-  const dict = (col) => Object.fromEntries(ids.map((id, i) => [id, col[i]]));
+  // Arrow JS surfaces Int64 as BigInt; coerce to Number so downstream
+  // arithmetic (e.g. `Math.min(...nnz)`) doesn't throw on bigint values.
+  const num = (v) => typeof v === "bigint" ? Number(v) : v;
+  const ids = Array.from(cols.id, num);
+  const dict = (col) => Object.fromEntries(ids.map((id, i) => [id, num(col[i])]));
   const index = {
     model_name: meta.model_name,
     autoencoder: meta.autoencoder,
