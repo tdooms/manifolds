@@ -9,11 +9,17 @@
     const id = m.composite_id;
     const pct = idx.importance[id] * idx.ids.length * 100;
     const fmtPct = pct >= 100 ? `${pct.toFixed(0)}%` : pct >= 1 ? `${pct.toFixed(1)}%` : `${pct.toFixed(2)}%`;
+    // Manifold capture: top-3 eigvecs' share of Frobenius energy = share of
+    // Var[xᵀBx] under x~N(0,I) (Wick). Tells you how faithful the 3D scatter is.
+    const sq = m.eigvals.map((v) => v * v).sort((a, b) => b - a);
+    const total = sq.reduce((s, v) => s + v, 0);
+    const captured = ((sq[0] + sq[1] + sq[2]) / total) * 100;
     return [
       ["density",    idx.density[id].toFixed(3),  "Hoyer of h(x) = xᵀBx · 0 = sparse, 1 = uniform"],
       ["rank",       idx.eff_rank[id].toFixed(2), "Effective rank · (Σ|λ|)² / Σλ²"],
       ["support",    String(idx.nnz[id]),          "Encoder features composing down[k]"],
       ["importance", fmtPct,                       "Wick self-Gram tr(B)² + 2‖B‖²_F · 100% = mean"],
+      ["captured",   `${captured.toFixed(0)}%`,    "Top-3 eigvecs' share of ‖B‖²_F = share of Var[xᵀBx] explained by the 3D scatter"],
     ];
   });
 </script>
