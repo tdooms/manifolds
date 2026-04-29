@@ -13,13 +13,13 @@
   // camera-facing quads instead and size them in screen space ourselves.
   const VERT = `
     attribute vec3 aPosition;
-    attribute float aIntensity;
-    varying float vIntensity;
+    attribute float aSigned;
+    varying float vSigned;
     varying vec2 vUv;
     uniform float uPixelSize;
     uniform vec2 uResolution;
     void main() {
-      vIntensity = aIntensity;
+      vSigned = aSigned;
       vUv = position.xy;
       vec4 mv = modelViewMatrix * vec4(aPosition, 1.0);
       vec4 clip = projectionMatrix * mv;
@@ -28,19 +28,24 @@
     }
   `;
   // Hard-discard outside the disc → opaque interior writes depth correctly.
-  // Single-hue ramp on daisyUI's `--color-primary`, sourced from CSS at init.
+  // Diverging ramp: positive h ramps neutral → primary, negative ramps neutral
+  // → error. Magnitude maps to saturation; sign to hue. Cancellation tokens
+  // sit at the neutral midpoint, honestly reading as "no firing".
   const FRAG = `
-    varying float vIntensity;
+    varying float vSigned;
     varying vec2 vUv;
-    uniform vec3 uLow;
-    uniform vec3 uHigh;
+    uniform vec3 uNeutral;
+    uniform vec3 uPos;
+    uniform vec3 uNeg;
     void main() {
       if (length(vUv) > 0.48) discard;
-      gl_FragColor = vec4(mix(uLow, uHigh, vIntensity), 1.0);
+      float t = abs(vSigned);
+      vec3 c = vSigned > 0.0 ? mix(uNeutral, uPos, t) : mix(uNeutral, uNeg, t);
+      gl_FragColor = vec4(c, 1.0);
     }
   `;
 
-  let scene, camera, renderer, controls, mesh, posAttr, intAttr, originMesh;
+  let scene, camera, renderer, controls, mesh, posAttr, sigAttr, originMesh;
   let trans = null;
   let rafId = 0;
   let resizeObs;
@@ -68,8 +73,9 @@
       uniforms: {
         uPixelSize: { value: 5 },
         uResolution: { value: new THREE.Vector2(1, 1) },
-        uLow: { value: new THREE.Color(t.base300) },
-        uHigh: { value: new THREE.Color(t.primary) },
+        uNeutral: { value: new THREE.Color(t.base300) },
+        uPos:     { value: new THREE.Color(t.primary) },
+        uNeg:     { value: new THREE.Color(t.error) },
       },
       transparent: false,
       depthWrite: true,
@@ -129,12 +135,12 @@
     if (trans) {
       const t = Math.min(1, (performance.now() - trans.t0) / DURATION);
       const e = ease(t);
-      const pos = posAttr.array, ints = intAttr.array;
-      const sp = trans.srcPos, tp = trans.tgtPos, si = trans.srcInt, ti = trans.tgtInt;
+      const pos = posAttr.array, sig = sigAttr.array;
+      const sp = trans.srcPos, tp = trans.tgtPos, ss = trans.srcSig, ts = trans.tgtSig;
       for (let i = 0, m = tp.length; i < m; i++) pos[i] = sp[i] + (tp[i] - sp[i]) * e;
-      for (let i = 0, m = ti.length; i < m; i++) ints[i] = si[i] + (ti[i] - si[i]) * e;
+      for (let i = 0, m = ts.length; i < m; i++) sig[i] = ss[i] + (ts[i] - ss[i]) * e;
       posAttr.needsUpdate = true;
-      intAttr.needsUpdate = true;
+      sigAttr.needsUpdate = true;
       if (t >= 1) trans = null;
     }
     pickFromPending();
@@ -144,21 +150,20 @@
   }
 
   function applyPoints(p) {
-    // Coords arrive already centred + unit-ball scaled. Intensity uint8 → float.
-    const intF = new Float32Array(p.n);
-    for (let i = 0; i < p.n; i++) intF[i] = p.intensity[i] / 255;
-
+    // Coords arrive already centred + unit-ball scaled. `signed` is in [-1, 1]
+    // — sign decides ramp (positive → primary, negative → error), magnitude
+    // saturation. Cancellation tokens sit at the neutral midpoint.
     if (!posAttr) {
       posAttr = new THREE.InstancedBufferAttribute(new Float32Array(p.xyz), 3);
-      intAttr = new THREE.InstancedBufferAttribute(intF, 1);
+      sigAttr = new THREE.InstancedBufferAttribute(new Float32Array(p.signed), 1);
       mesh.geometry.setAttribute("aPosition", posAttr);
-      mesh.geometry.setAttribute("aIntensity", intAttr);
+      mesh.geometry.setAttribute("aSigned", sigAttr);
     } else {
       trans = {
         srcPos: posAttr.array.slice(),
-        srcInt: intAttr.array.slice(),
+        srcSig: sigAttr.array.slice(),
         tgtPos: new Float32Array(p.xyz),
-        tgtInt: intF,
+        tgtSig: new Float32Array(p.signed),
         t0: performance.now(),
       };
     }
@@ -207,7 +212,7 @@
       const start = bestI * stride;
       const tokens = new Array(stride);
       for (let i = 0; i < stride; i++) tokens[i] = points.vocab[points.contextCodes[start + i]];
-      hover = { tokens, center: stride >> 1 };
+      hover = { tokens, center: stride >> 1, sign: Math.sign(points.signed[bestI]) };
       // Anchor tooltip to the pointer with a small offset, clamped to viewport.
       const W = window.innerWidth, H = window.innerHeight;
       tooltipPos = {
@@ -238,7 +243,9 @@
       style="left: {tooltipPos.x}px; top: {tooltipPos.y}px;">
       {#each hover.tokens as t, i}<span
           class={i === hover.center
-            ? "bg-primary/15 text-primary font-semibold rounded-sm px-0.5"
+            ? hover.sign >= 0
+              ? "bg-primary/15 text-primary font-semibold rounded-sm px-0.5"
+              : "bg-error/15 text-error font-semibold rounded-sm px-0.5"
             : "text-base-content/40"}>{t}</span>{/each}
     </div>
   {/if}

@@ -20,10 +20,10 @@ export function parseIPC(buffer) {
 const Q = 1 / 32767;
 
 /**
- * Dequantize a manifold composite. Per-composite metadata (`origin`,
- * `intensity_min/max`) supplies the inverse transform; the global `vocab`
- * (token strings indexed by id) and the feather's `context` column drive
- * the hover tooltip.
+ * Dequantize a manifold composite. xyz coords come from the int16 `x/y/z`
+ * columns, signed firing strength from int8 `h` ∈ [-127, 127] which we
+ * normalize to [-1, 1] for the diverging colormap. Real signed h is
+ * `signed[i] * meta.h_scale` if needed.
  */
 export function dequantize(feather, meta, vocab) {
   const n = feather.x.length;
@@ -33,13 +33,17 @@ export function dequantize(feather, meta, vocab) {
     xyz[3 * i + 1] = feather.y[i] * Q;
     xyz[3 * i + 2] = feather.z[i] * Q;
   }
+  // h is Int8Array; signed normalized [-1, 1].
+  const signed = new Float32Array(n);
+  for (let i = 0; i < n; i++) signed[i] = feather.h[i] / 127;
   return {
     n,
     xyz,
-    intensity: feather.intensity,
+    signed,
     contextCodes: feather.context,
     contextStride: feather.context.length / n,
     vocab,
     origin: meta.origin,
+    hScale: meta.h_scale,
   };
 }

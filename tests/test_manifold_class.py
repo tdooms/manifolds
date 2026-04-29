@@ -3,7 +3,7 @@
 The class samples k tokens per composite via Efraimidis-Spirakis A-ES rather than
 materialising full ``(n, m, …)`` tensors. Forms are decomposed to top-K eigvecs
 upfront; the streaming pass projects each cache token onto those eigvecs and
-reconstructs ``h`` and ``intensity`` from the projection.
+reconstructs ``h`` (signed bilinear value) from the projection.
 """
 import torch
 from einops import einsum
@@ -37,11 +37,6 @@ def _build_cache(tmp_path, steps, batch=4, dim=8):
     return Cache(tmp_path, batch_size=batch)
 
 
-def _abs_form(form):
-    eigvals, eigvecs = torch.linalg.eigh(form.double())
-    return (eigvecs * eigvals.abs() @ eigvecs.T).float()
-
-
 def _random_form(dim, seed):
     g = torch.Generator().manual_seed(seed)
     f = torch.randn(dim, dim, generator=g)
@@ -67,30 +62,29 @@ def _build_manifold(forms, cache, *, K, **kw):
 
 
 def test_reservoir_shapes(tmp_path):
-    """`feats` is (m, k, 3), `intensity` is (m, k), spectrum (m, d)."""
+    """`feats` is (m, k, 3), `h` is (m, k), spectrum (m, d)."""
     torch.manual_seed(0)
     steps, batch, dim = 4, 4, 8
     cache = _build_cache(tmp_path, steps, batch, dim)
     forms = torch.stack([_random_form(dim, s) for s in (0, 1, 2)])
     m = _build_manifold(forms, cache, K=dim, k=8, chunk=2, steps=steps, neighbours_top=2)
     assert m.feats.shape == (3, 8, 3)
-    assert m.intensity.shape == (3, 8)
+    assert m.h.shape == (3, 8)
     assert m.eigvals.shape == (3, dim)
 
 
-def test_sampled_intensity_matches_xt_abs_b_x(tmp_path):
-    """Each sampled token's intensity must equal xᵀ|B|x for that token's actual cache row."""
+def test_sampled_h_matches_xt_b_x(tmp_path):
+    """Each sampled token's h must equal xᵀBx for that token's actual cache row."""
     torch.manual_seed(0)
     steps, batch, dim = 4, 4, 8
     cache = _build_cache(tmp_path, steps, batch, dim)
     form = _random_form(dim, 7)[None]
     m = _build_manifold(form, cache, K=dim, k=12, chunk=1, steps=steps, neighbours_top=0)
     by = _by_provenance(tmp_path, batch)
-    abs_form = _abs_form(form[0])
-    for s in range(m.intensity.shape[1]):
+    for s in range(m.h.shape[1]):
         x = by[(m.seq_idx[0, s].item(), m.pos[0, s].item())]
-        expected = float(einsum(x, abs_form, x, "a, a c, c ->"))
-        assert abs(m.intensity[0, s].item() - expected) < 1e-3
+        expected = float(einsum(x, form[0], x, "a, a c, c ->"))
+        assert abs(m.h[0, s].item() - expected) < 1e-3
 
 
 def test_sampled_feats_match_top3_eigvec_projections(tmp_path):
@@ -110,12 +104,13 @@ def test_sampled_feats_match_top3_eigvec_projections(tmp_path):
         assert torch.allclose(m.feats[0, s].abs(), expected.abs(), atol=1e-3)
 
 
-def test_intensity_is_non_negative(tmp_path):
+def test_h_can_be_signed(tmp_path):
+    """`h = xᵀBx` is signed for indefinite B; the reservoir preserves the sign."""
     torch.manual_seed(2)
     cache = _build_cache(tmp_path, steps=4, batch=4, dim=16)
-    form = _random_form(16, 3)
+    form = _random_form(16, 3)                       # mixed-sign eigvals almost surely
     m = _build_manifold(form[None], cache, K=16, k=20, chunk=1, steps=4, neighbours_top=0)
-    assert (m.intensity >= 0).all()
+    assert (m.h > 0).any() and (m.h < 0).any()
 
 
 def test_histogram_counts_cover_full_stream(tmp_path):

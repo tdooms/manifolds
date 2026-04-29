@@ -79,7 +79,7 @@ class Manifold:
     Public outputs (all on CPU after construction unless noted):
         eigvals     (m, d)            full spectrum per composite
         feats       (m, k, 3)         sampled-token top-3 projections
-        intensity   (m, k)            sampled-token intensity (raw)
+        h           (m, k)            sampled-token signed bilinear value xᵀBx
         seq_idx     (m, k)            provenance for context lookup
         pos         (m, k)            provenance for context lookup
         hist_counts (m, hist_bins)    histogram of signed h across the full stream
@@ -125,7 +125,7 @@ class Manifold:
 
         heap_keys = torch.full((m, k), float("-inf"), device=device)
         heap_feats = torch.zeros((m, k, 3), device=device)
-        heap_intensity = torch.zeros((m, k), device=device)
+        heap_h = torch.zeros((m, k), device=device)
         heap_seq = torch.zeros((m, k), dtype=torch.int32, device=device)
         heap_pos = torch.zeros((m, k), dtype=torch.int32, device=device)
         h_counts = torch.zeros(m, hist_bins, device=device, dtype=torch.int64)
@@ -140,8 +140,7 @@ class Manifold:
                 ce = min(cs + chunk, m)
                 proj = einsum(x, u_top[cs:ce], "n a, m a k -> n m k")               # (n, c, K)
                 lam = l_top[cs:ce]
-                h = einsum(proj, lam, proj, "n m k, m k, n m k -> n m")            # signed
-                intensity = einsum(proj, lam.abs(), proj, "n m k, m k, n m k -> n m")
+                h = einsum(proj, lam, proj, "n m k, m k, n m k -> n m")            # signed xᵀBx
                 feats = proj[:, :, :3]                                              # top-3 by |λ|
 
                 bin_idx = ((h - h_min[cs:ce]) / bin_step[cs:ce]).long().clamp(0, hist_bins - 1).T.contiguous()
@@ -155,7 +154,7 @@ class Manifold:
                 top_keys, top_idx = cand_keys.topk(k, dim=0)
                 cand_feats = torch.cat(
                     [heap_feats[cs:ce].permute(1, 0, 2), feats], dim=0)
-                cand_intensity = torch.cat([heap_intensity[cs:ce].T, intensity], dim=0)
+                cand_h = torch.cat([heap_h[cs:ce].T, h], dim=0)
                 ns = s_idx[:, None].expand(n, ce - cs)
                 np_ = p_idx[:, None].expand(n, ce - cs)
                 cand_seq = torch.cat([heap_seq[cs:ce].T, ns], dim=0)
@@ -164,7 +163,7 @@ class Manifold:
                 heap_keys[cs:ce] = top_keys.T
                 heap_feats[cs:ce] = cand_feats.gather(
                     0, top_idx.unsqueeze(-1).expand(k, ce - cs, 3)).permute(1, 0, 2)
-                heap_intensity[cs:ce] = cand_intensity.gather(0, top_idx).T
+                heap_h[cs:ce] = cand_h.gather(0, top_idx).T
                 heap_seq[cs:ce] = cand_seq.gather(0, top_idx).T
                 heap_pos[cs:ce] = cand_pos.gather(0, top_idx).T
 
@@ -190,7 +189,7 @@ class Manifold:
 
         self.eigvals = eigvals.cpu()
         self.feats = heap_feats.cpu()
-        self.intensity = heap_intensity.cpu()
+        self.h = heap_h.cpu()
         self.seq_idx = heap_seq.cpu()
         self.pos = heap_pos.cpu()
         self.hist_counts = h_counts.cpu()
@@ -214,7 +213,7 @@ class Manifold:
         active_ids: set[int] = set()
         for idx, composite_id in enumerate(tqdm(composite_ids, desc="dump")):
             feats = self.feats[idx]
-            intensity = self.intensity[idx]
+            h = self.h[idx]
             seq_idx = self.seq_idx[idx].long()
             pos = self.pos[idx].long()
 
@@ -224,9 +223,11 @@ class Manifold:
             origin = (-centre / radius).tolist()
             xyz_q = (centred / radius * 32767).round().short()
 
-            i_min, i_max = intensity.amin().item(), intensity.amax().item()
-            i_range = max(i_max - i_min, 1e-12)
-            intensity_q = ((intensity - i_min) / i_range * 255).round().to(torch.uint8)
+            # Signed quantization: int8 in [-127, 127], normalized by max|h|.
+            # Frontend reads `h_q / 127 * h_scale` for the actual signed value,
+            # or just `h_q / 127` ∈ [-1, 1] for a diverging colormap.
+            h_scale = max(h.abs().amax().item(), 1e-12)
+            h_q = (h / h_scale * 127).round().to(torch.int8)
 
             ctx_pos = (pos[:, None] + offsets[None, :]).clamp(0, seq_len - 1)
             ctx_seq = seq_idx[:, None].expand(-1, stride)
@@ -237,7 +238,7 @@ class Manifold:
                 "x": xyz_q[:, 0],
                 "y": xyz_q[:, 1],
                 "z": xyz_q[:, 2],
-                "intensity": intensity_q,
+                "h": h_q,
                 "context": pl.Series("context", ctx_ids.int().tolist(),
                                      dtype=pl.Array(pl.UInt32, stride)),
             }).write_ipc(directory / f"composite_{composite_id:05d}.feather",
@@ -251,8 +252,7 @@ class Manifold:
                     "edges": self.hist_edges[idx].tolist(),
                 },
                 "origin": origin,
-                "intensity_min": float(i_min),
-                "intensity_max": float(i_max),
+                "h_scale": float(h_scale),
                 "neighbours_top20": [
                     [int(composite_ids[j]), float(c)]
                     for j, c in zip(self.nbr_idx[idx].tolist(), self.nbr_cos[idx].tolist())

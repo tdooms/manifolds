@@ -127,13 +127,13 @@ Composites:
 
 def context_rows(out: pathlib.Path, vocab: dict, composite_ids: list[int],
                  top: int = TOP_PER_COMPOSITE) -> dict[int, str]:
-    """For each composite, format `[id N]\\n  "<context>"\\n  ...` with top-N contexts."""
+    """For each composite, format `[id N]\\n  "<context>"\\n  ...` with top-N contexts
+    by |h| (largest firing magnitude regardless of sign)."""
     rows = {}
     for cid in tqdm(composite_ids, desc="contexts"):
         df = pl.read_ipc(out / f"composite_{cid:05d}.feather")
-        intensity = df["intensity"].to_numpy()
+        order = (df["h"].abs() * -1).arg_sort()[:top].to_list()
         context = df["context"].to_list()
-        order = intensity.argsort()[::-1][:top].tolist()
         ctxs = ["".join(vocab[str(c)] for c in context[i]) for i in order]
         rows[cid] = f"[id {cid}]\n  " + "\n  ".join(json.dumps(c) for c in ctxs)
     return rows
