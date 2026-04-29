@@ -5,13 +5,15 @@ import torch
 from torch import nn
 from torch.nn.utils import parametrize
 
-POWER = 2.0                                                                 # (1-t)^POWER decay; higher = gentler landing
+POWER = 2.0                                                                # (1-t)^POWER decay; gentler landing as t↑
 
 
 def topk_mask(w, k):
-    """Binary top-k indicator on |w|."""
-    threshold = w.abs().flatten().topk(k).values[-1]
-    return (w.abs() >= threshold).float()
+    """Binary top-k indicator on |w| — exactly k ones, ties broken by index order."""
+    _, idx = w.abs().flatten().topk(k)
+    mask = torch.zeros(w.numel(), device=w.device, dtype=torch.float)
+    mask[idx] = 1.0
+    return mask.view_as(w)
 
 
 class _Mask(nn.Module):

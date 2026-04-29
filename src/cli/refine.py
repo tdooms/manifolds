@@ -50,7 +50,8 @@ Read {path}. Rate its TASTE 1-10. 10 = every line earns its place; 5 = typical O
 {conv}
 
 Output STRICT JSON (one object, nothing else, no code fences):
-{{"score": <int 1-10>, "praise": "<one sentence>", "cuts": [{{"location": "<line N or function foo>", "issue": "<what>", "fix": "<minimal alternative>"}}]}}
+{{"score": <int 1-10>, "praise": "<one sentence>", "cuts": [
+  {{"location": "<line N or function foo>", "issue": "<what>", "fix": "<minimal alternative>"}}]}}
 
 If score >= {target}, return cuts: []. Don't invent cuts to seem rigorous."""
 

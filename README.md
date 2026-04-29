@@ -171,9 +171,24 @@ Currently archived:
 
 | Path | Run | MSE | Notes |
 | --- | --- | --- | --- |
-| `_weights/qwen3.5-0.8b/production/mixed-v2-l18-x16-b8-h3e-1/` | 8192 steps × batch=64, hoyer=0.3, nnz=0.001 | 0.352 | Long-form replacement for the 1024-step `verify` checkpoint (MSE 0.408). Reference baseline for tonight's sweeps. |
+| `_weights/qwen3.5-0.8b/production/mixed-v2-l18-x16-b8-h3e-1/` | 8192 steps × batch=64, hoyer=0.3, nnz=0.001 | 0.352 | Pre-penalty production baseline. |
 
-To promote a checkpoint:
+The new long-form run with the closed-form decorrelation penalty (see [artifacts/reports/twins.md](artifacts/reports/twins.md)) — drop-in for the production checkpoint above, ready to launch:
+
+```bash
+uv run train \
+  activations=_activations/qwen3.5-0.8b-l18-mlp \
+  autoencoder.kind=mixed \
+  autoencoder.expansion=16 autoencoder.bottleneck=8 \
+  autoencoder.hoyer=0.3 autoencoder.penalty=0.1 \
+  sparsifier.nnz=0.001 \
+  data.batch_size=64 steps=8192 \
+  project=bae promote=true
+```
+
+Saves to `_weights/qwen3.5-0.8b/mixed-v2-l18-x16-b8-h3e-1-p1e-1/` and copies to `production/` on completion. ETA ~2:15 hr on a 4080.
+
+To promote any other checkpoint manually:
 
 ```bash
 cp -r _weights/<base>/<config-name> _weights/<base>/production/

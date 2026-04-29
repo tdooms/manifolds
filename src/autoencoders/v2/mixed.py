@@ -1,7 +1,13 @@
-"""Mixed bilinear AE: features ``f = (Lx)·(Rx)``, composites ``h = Df``, reconstruction is the
-rank-1 sum ``Σⱼ gⱼ (lⱼ ⊗ rⱼ)`` with ``g = Dᵀh``. ``D`` is sparsified externally by ``Sparsifier``.
-The Hoyer regulariser uses a per-composite learnable offset (translation invariance) and
-``mean(d^p)`` aggregation so dense composites are penalised harder.
+"""Mixed bilinear AE: features ``f = (Lx)·(Rx)``, composites ``h = Df``. Reconstruction is
+``recon = Σ_k h_k B_k`` where ``B_k = Σ_j D[k,j] · l_j r_jᵀ``, and the squared norm collapses
+to ``recon_sq = h K hᵀ`` for the composite Gram ``K = D · ((LLᵀ) ⊙ (RRᵀ)) · Dᵀ``. ``D`` is
+sparsified externally by ``Sparsifier``.
+
+Two regularisers, both gauge-invariant:
+* Hoyer on the per-composite activation density ``density(h + offset)``;
+* the participation-ratio deficit of ``K`` — closed-form decorrelation that drives
+  ``{B_k}`` toward a tight frame (`config.penalty`, default 0). ``K`` is computed once and
+  serves both reconstruction and penalty.
 """
 from itertools import combinations_with_replacement
 
@@ -9,7 +15,7 @@ import torch
 from torch import nn
 
 from autoencoders.base import Autoencoder, Config
-from autoencoders.utils import density, tiled_product
+from autoencoders.utils import composite_kernel, density
 
 HOYER_POWER = 2                                                             # mean(d^p): p>1 sharpens dense penalty
 
@@ -56,13 +62,17 @@ class Mixed(Autoencoder, kind="mixed", version=2):
         assert x.dim() == 2, "Mixed.loss_fn expects flat (n, d_model)"
         f = self.left(x) * self.right(x)
         h = self.down(f)
-        g = h @ self.down.weight
 
-        recon_sq = tiled_product(g, self.left.weight, self.right.weight, self.tiles, self.inds)
-        cross = h.square().sum(-1)                                          # = g·f for the rank-1 expansion
+        kernel = composite_kernel(self.down.weight, self.left.weight, self.right.weight, self.tiles, self.inds)
+        # h·kernel·hᵀ = squared reconstruction (kernel shared with the penalty);
+        # ‖h‖² = ⟨recon, xxᵀ⟩ since the model is self-dual.
+        recon_sq = (h @ kernel * h).sum(-1)
+        cross = h.square().sum(-1)
         target = x.square().sum(-1).square()                                # ‖xxᵀ‖² = ‖x‖⁴
         error = ((recon_sq - 2 * cross + target) / target.clamp_min(1e-6)).mean()
 
+        n = kernel.shape[0]
+        penalty = 1.0 - kernel.diagonal().sum().pow(2) / (n * kernel.pow(2).sum().clamp_min(1e-8))
         d = density(h + self.offset, dim=0)
-        return error + scale * self.config.hoyer * d.pow(HOYER_POWER).mean(), \
-               {"train/mse": error, "train/hoyer": d.mean()}
+        reg = scale * (self.config.hoyer * d.pow(HOYER_POWER).mean() + self.config.penalty * penalty)
+        return error + reg, {"train/mse": error, "train/hoyer": d.mean(), "train/penalty": penalty}

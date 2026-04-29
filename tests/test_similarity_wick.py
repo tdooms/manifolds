@@ -1,7 +1,7 @@
 """Tests for ``analysis.similarity``: ``frobenius`` (pure Frobenius Gram) and ``gram``
-(Wick / Isserlis-corrected, ``tr·tr + 2·F``). Both implemented as quimb contractions on
+(Wick / Isserlis-corrected, ``tr·tr + 2·forms``). Both implemented as quimb contractions on
 the polarised :meth:`Mixed.network`; verified against an explicit dense computation of
-``B_k = Σⱼ D[k,j] (lⱼrⱼᵀ + rⱼlⱼᵀ)/2`` on a tiny AE.
+``B_k = Σⱼ down[k,j] (lⱼrⱼᵀ + rⱼlⱼᵀ)/2`` on a tiny AE.
 """
 import pytest
 import torch
@@ -21,9 +21,9 @@ def _tiny_ae(*, seed: int = 0):
 
 
 def _explicit_forms(ae):
-    """Dense ``B_k[a, b] = ½ Σⱼ D[k,j] (L[j,a]R[j,b] + R[j,a]L[j,b])`` on a tiny AE."""
-    L, R, D = ae.left.weight.double(), ae.right.weight.double(), ae.down.weight.double()
-    return 0.5 * (torch.einsum("kj,ja,jb->kab", D, L, R) + torch.einsum("kj,ja,jb->kab", D, R, L))
+    """Dense ``B_k[a, b] = ½ Σⱼ down[k,j] (left[j,a]right[j,b] + right[j,a]left[j,b])`` on a tiny AE."""
+    left, right, down = ae.left.weight.double(), ae.right.weight.double(), ae.down.weight.double()
+    return 0.5 * (torch.einsum("kj,ja,jb->kab", down, left, right) + torch.einsum("kj,ja,jb->kab", down, right, left))
 
 
 def _explicit_frobenius(a, b):
@@ -31,41 +31,41 @@ def _explicit_frobenius(a, b):
 
 
 def _explicit_gram(a, b):
-    B_a, B_b = _explicit_forms(a), _explicit_forms(b)
-    tr_a = B_a.diagonal(dim1=-2, dim2=-1).sum(-1)
-    tr_b = B_b.diagonal(dim1=-2, dim2=-1).sum(-1)
+    b_a, b_b = _explicit_forms(a), _explicit_forms(b)
+    tr_a = b_a.diagonal(dim1=-2, dim2=-1).sum(-1)
+    tr_b = b_b.diagonal(dim1=-2, dim2=-1).sum(-1)
     return tr_a[:, None] * tr_b[None, :] + 2 * _explicit_frobenius(a, b)
 
 
 def test_frobenius_matches_explicit_dense():
     """``frobenius(a, b)[k, k']`` = explicit ``Σ_ab B_k_a[a,b] B_k'_b[a,b]``."""
     ae = _tiny_ae(seed=1).cuda()
-    F_tn = frobenius(ae, ae).double().cpu()
-    F_dense = _explicit_frobenius(ae, ae).cpu()
-    assert torch.allclose(F_tn, F_dense, rtol=1e-9, atol=1e-12)
+    f_tn = frobenius(ae, ae).double().cpu()
+    f_dense = _explicit_frobenius(ae, ae).cpu()
+    assert torch.allclose(f_tn, f_dense, rtol=1e-9, atol=1e-12)
 
 
 def test_gram_matches_explicit_dense():
     """``gram(a, b)`` ≡ ground-truth dense Wick formula entry-wise."""
     ae = _tiny_ae(seed=1).cuda()
-    G_tn = gram(ae, ae).double().cpu()
-    G_dense = _explicit_gram(ae, ae).cpu()
-    assert torch.allclose(G_tn, G_dense, rtol=1e-9, atol=1e-12)
+    g_tn = gram(ae, ae).double().cpu()
+    g_dense = _explicit_gram(ae, ae).cpu()
+    assert torch.allclose(g_tn, g_dense, rtol=1e-9, atol=1e-12)
 
 
 def test_gram_symmetric_in_arguments():
     """gram(a, b) = gram(b, a)ᵀ."""
     a, b = _tiny_ae(seed=3).cuda(), _tiny_ae(seed=4).cuda()
-    G_ab = gram(a, b).double().cpu()
-    G_ba = gram(b, a).double().cpu()
-    assert torch.allclose(G_ab, G_ba.T, rtol=1e-9, atol=1e-12)
+    g_ab = gram(a, b).double().cpu()
+    g_ba = gram(b, a).double().cpu()
+    assert torch.allclose(g_ab, g_ba.T, rtol=1e-9, atol=1e-12)
 
 
 def test_self_similarity_is_one():
-    """sim(ae, ae) under the ``(2√n)/(√n + √n)`` sims formula reduces to 1."""
+    """sim(ae, ae) under ``2‖gram‖_F / (‖gram‖_F + ‖gram‖_F)`` reduces to 1."""
     ae = _tiny_ae(seed=2).cuda()
-    n = gram(ae, ae).float().pow(2).mean().item()
-    sim = (2 * (n ** 0.5)) / (2 * (n ** 0.5))
+    sq = gram(ae, ae).float().pow(2).sum().item()
+    sim = (2 * sq ** 0.5) / (2 * sq ** 0.5)
     assert sim == pytest.approx(1.0, abs=1e-12)
 
 

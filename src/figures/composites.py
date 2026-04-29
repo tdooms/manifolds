@@ -1,90 +1,145 @@
-"""Figure 1 — composite quadric energy landscapes.
+"""Figure 1 — three quadratic features as sums of single-composite features.
 
-Three real composites from the production AE, each rendered as a 2D energy heatmap on
-its top-two eigenvector plane: ``f(u, v) = λ₁ u² + λ₂ v²``. The eigenvalues come
-straight from the saved manifold metadata (no synthetic offsets, no ReLU mask), so
-each panel is exactly what the AE's ``B_k`` does to inputs in that 2D plane.
+Every panel is a polynomial of degree ≤ 2 — exactly what one bilinear-AE
+composite produces (``xᵀBx`` plus an optional bias). The composition operator
+is plain addition (sum of quadratics is itself a quadratic), so the result on
+the *left* of each row is itself a single AE-representable feature.
 
-Panels are picked to span the three signatures a rank-2 quadric can have:
+Layout: ``[result] = [component₁] + [component₂]``.
 
-* **Positive definite** (both top eigvals positive)  → ellipse
-* **Indefinite** (top two opposite signs)            → saddle / hyperbola
-* **Negative definite** (both top eigvals negative)  → ellipse with inverted sign
+Row 1 — **circle** = ``x²`` + ``y²``.
+   Two rank-1 axis-aligned stripes summed into the isotropic basin.
 
-Together these are the geometric "alphabet" the AE builds manifolds out of — every
-composite reduces to one of these three shapes in its dominant 2D subspace.
+Row 2 — **shifted circle** = ``(x² + y²)`` + ``γ·x``.
+   Circle plus a linear-x ridge (the ridge is exactly an AE bias term). Sum:
+   the basin translates left, but stays a circle / ellipse. Not a moon — a
+   moon (crescent with non-convex boundary) is degree > 2 and isn't
+   representable as a single AE composite, so the honest name is just
+   "shifted circle".
+
+Row 3 — **saddle** = ``(x² + y²)`` + ``2·(x² − y²) = 3x² − y²``.
+   Circle plus a doubled "cone" (the saddle ``x² − y²``, weighted by 2 so the
+   ``y²`` coefficient flips negative). Result: an indefinite quadratic whose
+   zero level set is the cross at 60° — the lines ``y = ±√3·x``.
+
+Render: smooth HSLuv diverging palette with per-row symmetric colour clipping;
+thin dark contour at ``f = 0`` marking each panel's zero-level set.
 """
-import json
-import pathlib
-
 import plotly.graph_objects as go
 import torch
 from plotly.subplots import make_subplots
 
-from figures._constants import COLORS, FONT, SEQUENTIAL
+from figures._constants import FONT, SMOOTH_DIVERGING
 
-SOURCE = pathlib.Path("artifacts/manifolds/qwen3.5-0.8b/mixed-v2-l18-x16-b8-h3e-1-verify")
-GRID_N, LIM = 320, 1.6
-
-
-def _signature(eigs: list[float]) -> tuple[float, float]:
-    """Return the two largest-|λ| eigenvalues, signed."""
-    sorted_by_mag = sorted(eigs, key=abs, reverse=True)
-    return float(sorted_by_mag[0]), float(sorted_by_mag[1])
+GRID_N, LIM = 320, 2.0
+GAMMA = 2.0                                                                 # ridge strength (row 2)
+ALPHA = 2.0                                                                 # cone weight (row 3)
 
 
-def _pick_three(source: pathlib.Path) -> list[tuple[int, float, float]]:
-    """One composite each for ``(+,+)``, ``(+,−)``, ``(−,−)`` signatures of the top
-    two |λ| eigenvalues. Picked deterministically by largest |λ₁| within each class."""
-    cands: dict[str, list[tuple[int, float, float]]] = {"pp": [], "pn": [], "nn": []}
-    for path in sorted(source.glob("composite_*.json")):
-        meta = json.loads(path.read_text())
-        l1, l2 = _signature(meta["eigvals"])
-        sig = ("p" if l1 > 0 else "n") + ("p" if l2 > 0 else "n")
-        if sig in cands:
-            cands[sig].append((meta["composite_id"], l1, l2))
-    return [max(cands[s], key=lambda t: abs(t[1])) for s in ("pp", "pn", "nn") if cands[s]]
+def _grid(coords: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    return torch.meshgrid(coords, coords, indexing="xy")
+
+
+def _x_sq(c):
+    x, _y = _grid(c)
+    return x.pow(2)
+
+
+def _y_sq(c):
+    _x, y = _grid(c)
+    return y.pow(2)
+
+
+def _circle(c):
+    return _x_sq(c) + _y_sq(c)
+
+
+def _ridge(c):
+    x, _y = _grid(c)
+    return GAMMA * x
+
+
+def _shifted_circle(c):
+    return _circle(c) + _ridge(c)
+
+
+def _cone(c):
+    x, y = _grid(c)
+    return ALPHA * (x.pow(2) - y.pow(2))
+
+
+def _saddle(c):
+    return _circle(c) + _cone(c)
+
+
+# (result_label, result_fn, c1_label, c1_fn, c2_label, c2_fn, zmax)
+ROWS = [
+    ("circle",          _circle,         "x²",     _x_sq,    "y²",         _y_sq,    4.0),
+    ("shifted circle",  _shifted_circle, "x²+y²",  _circle,  "γ·x",        _ridge,   4.0),
+    ("saddle",          _saddle,         "x²+y²",  _circle,  "2(x²−y²)",   _cone,    4.0),
+]
 
 
 def compute() -> dict:
-    picks = _pick_three(SOURCE)
     coords = torch.linspace(-LIM, LIM, GRID_N)
-    U, V = torch.meshgrid(coords, coords, indexing="ij")
-    out: dict = {"coords": coords, "picks": [list(p) for p in picks]}
-    for cid, l1, l2 in picks:
-        out[f"E_{cid}"] = l1 * U.pow(2) + l2 * V.pow(2)
-    return out
+    energies: dict[str, torch.Tensor] = {}
+    for result_label, result_fn, c1_label, c1_fn, c2_label, c2_fn, _zmax in ROWS:
+        for label, fn in ((result_label, result_fn), (c1_label, c1_fn), (c2_label, c2_fn)):
+            if label not in energies:
+                energies[label] = fn(coords)
+    return {"coords": coords, "energies": energies}
 
 
 def render(data: dict):
     coords = data["coords"].numpy()
-    picks = [(int(c), float(a), float(b)) for c, a, b in data["picks"]]
-
     titles = []
-    for cid, l1, l2 in picks:
-        sig = "+,+" if l1 > 0 and l2 > 0 else "+,−" if l1 > 0 and l2 < 0 else "−,−"
-        titles.append(f"<b>composite {cid}</b>  ({sig})  λ₁={l1:+.2f}  λ₂={l2:+.2f}")
+    for result_label, _rfn, c1_label, _c1fn, c2_label, _c2fn, _zmax in ROWS:
+        titles.extend([f"<b>{result_label}</b>", "", f"<b>{c1_label}</b>", "", f"<b>{c2_label}</b>"])
 
-    fig = make_subplots(rows=1, cols=len(picks), horizontal_spacing=0.04, subplot_titles=titles)
-    zmax = max(abs(float(data[f"E_{cid}"].abs().max())) for cid, _, _ in picks)
+    fig = make_subplots(
+        rows=3, cols=5,
+        column_widths=[0.25, 0.07, 0.25, 0.07, 0.25],
+        horizontal_spacing=0.02, vertical_spacing=0.08,
+        subplot_titles=titles,
+    )
 
-    for i, (cid, _, _) in enumerate(picks):
-        E = data[f"E_{cid}"].numpy()
-        fig.add_trace(go.Heatmap(z=E, x=coords, y=coords, colorscale=SEQUENTIAL,
-                                 zmin=-zmax, zmax=zmax, showscale=False, hoverinfo="skip"),
-                      row=1, col=i + 1)
-        fig.add_trace(go.Contour(z=E, x=coords, y=coords,
-                                 contours=dict(start=zmax * 0.4, end=zmax * 0.4, size=1, coloring="lines"),
-                                 line=dict(color=COLORS["mixed"], width=1.5),
-                                 showscale=False, hoverinfo="skip", showlegend=False),
-                      row=1, col=i + 1)
+    heatmap_cols = (1, 3, 5)
+    for r, (result_label, _rfn, c1_label, _c1fn, c2_label, _c2fn, zmax) in enumerate(ROWS):
+        for col_idx, label in zip(heatmap_cols, (result_label, c1_label, c2_label)):
+            grid_data = data["energies"][label].numpy()
+            fig.add_trace(go.Heatmap(
+                z=grid_data, x=coords, y=coords,
+                colorscale=SMOOTH_DIVERGING, zmin=-zmax, zmax=zmax,
+                showscale=False, hoverinfo="skip",
+            ), row=r + 1, col=col_idx)
+            fig.add_trace(go.Contour(
+                z=grid_data, x=coords, y=coords,
+                contours=dict(start=0.0, end=0.0, size=1.0, coloring="lines"),
+                line=dict(color="#222", width=1.0),
+                showscale=False, hoverinfo="skip", showlegend=False,
+            ), row=r + 1, col=col_idx)
+        for col_idx, sym in ((2, "="), (4, "+")):
+            fig.add_trace(go.Scatter(
+                x=[0], y=[0], mode="text", text=[sym],
+                textfont=dict(size=36, color="#444"),
+                showlegend=False, hoverinfo="skip",
+            ), row=r + 1, col=col_idx)
 
-    for c in range(1, len(picks) + 1):
-        fig.update_xaxes(visible=False, scaleanchor=f"y{c if c > 1 else ''}",
-                         scaleratio=1, constrain="domain", row=1, col=c)
-        fig.update_yaxes(visible=False, row=1, col=c)
+    for r in range(1, 4):
+        for c in range(1, 6):
+            n = (r - 1) * 5 + c
+            suffix = "" if n == 1 else str(n)
+            if c in heatmap_cols:
+                fig.update_xaxes(visible=False, range=[-LIM, LIM],
+                                 scaleanchor=f"y{suffix}", scaleratio=1,
+                                 constrain="domain", row=r, col=c)
+                fig.update_yaxes(visible=False, range=[-LIM, LIM], row=r, col=c)
+            else:
+                fig.update_xaxes(visible=False, range=[-1, 1], row=r, col=c)
+                fig.update_yaxes(visible=False, range=[-1, 1], row=r, col=c)
+
     fig.update_layout(font=FONT, plot_bgcolor="white", paper_bgcolor="white",
                       margin=dict(l=10, r=10, t=44, b=10),
-                      width=900, height=320, showlegend=False)
+                      width=1100, height=750, showlegend=False)
     fig.update_annotations(font_size=12)
     return fig

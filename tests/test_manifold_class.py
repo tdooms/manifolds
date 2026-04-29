@@ -8,7 +8,7 @@ reconstructs ``h`` and ``intensity`` from the projection.
 import torch
 from einops import einsum
 
-from analysis.manifold import Manifold, topK_eigh
+from analysis.manifold import Manifold, topk_eigh
 from autoencoders.utils.cache import Cache, CacheWriter
 
 
@@ -62,8 +62,8 @@ def _by_provenance(path, batch):
 
 def _build_manifold(forms, cache, *, K, **kw):
     """Helper: derive top-K representation from forms and call Manifold."""
-    eigvals, Utop, Ltop = topK_eigh(forms, K)
-    return Manifold(_IdAE(), cache, Utop, Ltop, eigvals, **kw)
+    eigvals, u_top, l_top = topk_eigh(forms, K)
+    return Manifold(_IdAE(), cache, u_top, l_top, eigvals, **kw)
 
 
 def test_reservoir_shapes(tmp_path):
@@ -151,7 +151,8 @@ def test_h_accumulators_match_direct_sums(tmp_path):
 def test_density_formula_recovers_known_cases(tmp_path):
     """Hoyer density (||h||₁/||h||₂ − 1)/(√n − 1): sparse → 0, uniform → 1."""
     n = 1024
-    sparse = torch.zeros(n); sparse[0] = 5.0
+    sparse = torch.zeros(n)
+    sparse[0] = 5.0
     uniform = torch.ones(n)
     half = torch.cat([torch.ones(n // 2), torch.zeros(n // 2)])
 

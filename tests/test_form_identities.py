@@ -21,26 +21,26 @@ def _small_ae():
 def test_form_equals_composite_activation():
     """For composite k and any preprocessed x: xᵀ B_k x == h_k(x) exactly.
 
-    B_k = Σ_j D[k,j] · (l_j r_jᵀ + r_j l_jᵀ)/2  (no bias, pure d_model × d_model)
+    B_k = Σ_j down[k,j] · (l_j r_jᵀ + r_j l_jᵀ)/2  (no bias, pure d_model × d_model)
 
     This is THE identity the renderer relies on — the color on each plotted
     token is the composite's activation at that token. If this breaks, the
     visualisation is lying about what it's showing.
     """
     ae = _small_ae().float()
-    D = ae.down.weight.float()
-    L, R = ae.left.weight.float(), ae.right.weight.float()
+    down = ae.down.weight.float()
+    left, right = ae.left.weight.float(), ae.right.weight.float()
 
     x = torch.randn(7, ae.config.d_model)
 
     k = 3
-    inds = D[k].abs().argsort(descending=True)
-    form = einsum(D[k, inds].float(), L[inds], R[inds], "n, n a, n b -> a b")
+    inds = down[k].abs().argsort(descending=True)
+    form = einsum(down[k, inds].float(), left[inds], right[inds], "n, n a, n b -> a b")
     form = 0.5 * (form + form.T)
     form_value = einsum(x, form, x, "b a, a c, b c -> b")
 
     with torch.no_grad():
-        h = torch.nn.functional.linear(ae(x).float(), D)[:, k]
+        h = torch.nn.functional.linear(ae(x).float(), down)[:, k]
 
     assert torch.allclose(form_value, h, atol=1e-4), \
         f"xᵀBx vs h_k mismatch: max err = {(form_value - h).abs().max().item():.3e}"
@@ -48,18 +48,18 @@ def test_form_equals_composite_activation():
 
 def test_form_is_symmetric():
     ae = _small_ae().float()
-    D, L, R = ae.down.weight.float(), ae.left.weight.float(), ae.right.weight.float()
-    for k in range(min(5, D.shape[0])):
-        inds = D[k].abs().argsort(descending=True)
-        form = einsum(D[k, inds].float(), L[inds], R[inds], "n, n a, n b -> a b")
+    down, left, right = ae.down.weight.float(), ae.left.weight.float(), ae.right.weight.float()
+    for k in range(min(5, down.shape[0])):
+        inds = down[k].abs().argsort(descending=True)
+        form = einsum(down[k, inds].float(), left[inds], right[inds], "n, n a, n b -> a b")
         form = 0.5 * (form + form.T)
         assert torch.allclose(form, form.T, atol=1e-6)
 
 
 def test_eigvals_real_and_ordered():
     ae = _small_ae().float()
-    D, L, R = ae.down.weight.float(), ae.left.weight.float(), ae.right.weight.float()
-    inds = D[0].abs().argsort(descending=True)
-    f = einsum(D[0, inds].float(), L[inds], R[inds], "n, n a, n b -> a b")
+    down, left, right = ae.down.weight.float(), ae.left.weight.float(), ae.right.weight.float()
+    inds = down[0].abs().argsort(descending=True)
+    f = einsum(down[0, inds].float(), left[inds], right[inds], "n, n a, n b -> a b")
     ev = torch.linalg.eigvalsh(0.5 * (f + f.T))
     assert torch.all(ev[:-1] <= ev[1:])

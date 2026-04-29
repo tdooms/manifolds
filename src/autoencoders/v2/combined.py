@@ -59,11 +59,14 @@ class Combined(Autoencoder, kind="combined", version=2):
         f = self.left(x) * self.right(x)
         h = self.down(f)
 
-        K = composite_kernel(self.down.weight, self.left.weight, self.right.weight, self.tiles, self.inds)
-        recon_sq = (h @ (K * self.gram) * h).sum(-1)
+        kernel = composite_kernel(self.down.weight, self.left.weight, self.right.weight, self.tiles, self.inds)
+        recon_sq = (h @ (kernel * self.gram) * h).sum(-1)
         cross = (h.square() * self.counts).sum(-1)
         target = x.square().sum(-1).square()
         error = ((recon_sq - 2 * cross + target) / target.clamp_min(1e-6)).mean()
 
+        n = kernel.shape[0]
+        penalty = 1.0 - kernel.diagonal().sum().pow(2) / (n * kernel.pow(2).sum().clamp_min(1e-8))
         dens = density(h, dim=0).mean()
-        return error + scale * self.config.hoyer * dens, {"train/mse": error, "train/hoyer": dens}
+        reg = scale * (self.config.hoyer * dens + self.config.penalty * penalty)
+        return error + reg, {"train/mse": error, "train/hoyer": dens, "train/penalty": penalty}

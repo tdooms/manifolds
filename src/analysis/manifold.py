@@ -7,8 +7,8 @@ rank-2 outer products. Storing the top-K eigvec/val pair (K=64) is *exact*
 (rank(B_k) ≤ 2·nnz_per[k] < K at our sparsity), not an approximation.
 
 Caller contract — composites passed in are **alive**:
-    * ``Ltop`` has at least one nonzero entry per row (rank ≥ 1)
-    * ``Utop[:, :, :3]`` is non-degenerate (mean(‖proj[:3]‖) > 0)
+    * ``l_top`` has at least one nonzero entry per row (rank ≥ 1)
+    * ``u_top[:, :, :3]`` is non-degenerate (mean(‖proj[:3]‖) > 0)
 
 Under that contract, no stats are zero anywhere in the pipeline, so the only
 defensive code is a ``clamp_min`` at points where the spec allows the value
@@ -40,7 +40,7 @@ from tqdm import tqdm
 
 
 @torch.no_grad()
-def topK_eigh(forms_chunked, K, chunk=256):
+def topk_eigh(forms_chunked, K, chunk=256):
     """Top-K eigvecs/vals from a (m, d, d) symmetric forms tensor, computed in
     chunks so the (m, d, d) input never has to fit on a single device. The
     forms argument can either be the full tensor or a callable ``forms_chunked(s, e)``
@@ -59,18 +59,18 @@ def topK_eigh(forms_chunked, K, chunk=256):
         device = forms_chunked.device
 
     eigvals = torch.zeros(m_total, d, device=device)
-    Utop = torch.zeros(m_total, d, K, device=device)
-    Ltop = torch.zeros(m_total, K, device=device)
+    u_top = torch.zeros(m_total, d, K, device=device)
+    l_top = torch.zeros(m_total, K, device=device)
     for s in range(0, m_total, chunk):
         e = min(s + chunk, m_total)
-        F = forms_chunked(s, e) if callable(forms_chunked) else forms_chunked[s:e]
-        ev, U = torch.linalg.eigh(F)
+        forms = forms_chunked(s, e) if callable(forms_chunked) else forms_chunked[s:e]
+        ev, eigvecs = torch.linalg.eigh(forms)
         eigvals[s:e] = ev.float()
         idx = ev.abs().topk(K, dim=-1).indices
-        Utop[s:e] = U.take_along_dim(idx.unsqueeze(1), dim=2).float()
-        Ltop[s:e] = ev.gather(-1, idx).float()
-        del F, ev, U
-    return eigvals, Utop, Ltop
+        u_top[s:e] = eigvecs.take_along_dim(idx.unsqueeze(1), dim=2).float()
+        l_top[s:e] = ev.gather(-1, idx).float()
+        del forms, ev, eigvecs
+    return eigvals, u_top, l_top
 
 
 class Manifold:
@@ -91,12 +91,12 @@ class Manifold:
         nbr_cos     (m, neighbours_top)   cosines
     """
 
-    def __init__(self, autoencoder, cache, Utop, Ltop, eigvals,
+    def __init__(self, autoencoder, cache, u_top, l_top, eigvals,
                  *, k=8000, chunk=256, steps=64, neighbours_top=20, hist_bins=64):
         device = next(autoencoder.parameters()).device
-        Utop = Utop.to(device).float()
-        Ltop = Ltop.to(device).float()
-        m, d, K = Utop.shape
+        u_top = u_top.to(device).float()
+        l_top = l_top.to(device).float()
+        m, _d, _k = u_top.shape
 
         h_min = torch.full((m,), float("inf"), device=device)
         h_max = torch.full((m,), float("-inf"), device=device)
@@ -110,8 +110,8 @@ class Manifold:
             n_tokens += x.shape[0]
             for cs in range(0, m, chunk):
                 ce = min(cs + chunk, m)
-                proj = einsum(x, Utop[cs:ce], "n a, m a k -> n m k")
-                h = einsum(proj, Ltop[cs:ce], proj, "n m k, m k, n m k -> n m")
+                proj = einsum(x, u_top[cs:ce], "n a, m a k -> n m k")
+                h = einsum(proj, l_top[cs:ce], proj, "n m k, m k, n m k -> n m")
                 h_min[cs:ce] = torch.minimum(h_min[cs:ce], h.amin(0))
                 h_max[cs:ce] = torch.maximum(h_max[cs:ce], h.amax(0))
                 h_sq_sum[cs:ce] += h.square().sum(0)
@@ -138,10 +138,10 @@ class Manifold:
             n = x.shape[0]
             for cs in range(0, m, chunk):
                 ce = min(cs + chunk, m)
-                proj = einsum(x, Utop[cs:ce], "n a, m a k -> n m k")               # (n, c, K)
-                L = Ltop[cs:ce]
-                h = einsum(proj, L, proj, "n m k, m k, n m k -> n m")              # signed
-                intensity = einsum(proj, L.abs(), proj, "n m k, m k, n m k -> n m")
+                proj = einsum(x, u_top[cs:ce], "n a, m a k -> n m k")               # (n, c, K)
+                lam = l_top[cs:ce]
+                h = einsum(proj, lam, proj, "n m k, m k, n m k -> n m")            # signed
+                intensity = einsum(proj, lam.abs(), proj, "n m k, m k, n m k -> n m")
                 feats = proj[:, :, :3]                                              # top-3 by |λ|
 
                 bin_idx = ((h - h_min[cs:ce]) / bin_step[cs:ce]).long().clamp(0, hist_bins - 1).T.contiguous()
@@ -170,19 +170,19 @@ class Manifold:
 
         # Neighbours via top-K Frobenius cosine.
         # ⟨B_i, B_j⟩_F = Σ_a Σ_b Λ_i[a] Λ_j[b] (u_i[a]ᵀ u_j[b])², chunked to bound peak.
-        norms = Ltop.square().sum(dim=-1).sqrt().clamp_min(1e-12)
+        norms = l_top.square().sum(dim=-1).sqrt().clamp_min(1e-12)
         sim = torch.empty(m, m, device=device)
         for i in range(0, m, chunk):
             ie = min(i + chunk, m)
             for j in range(i, m, chunk):
                 je = min(j + chunk, m)
-                M = einsum(Utop[i:ie], Utop[j:je], "i d a, j d b -> i j a b")
-                block = einsum(Ltop[i:ie], M.square(), Ltop[j:je],
+                overlap = einsum(u_top[i:ie], u_top[j:je], "i d a, j d b -> i j a b")
+                block = einsum(l_top[i:ie], overlap.square(), l_top[j:je],
                                "i a, i j a b, j b -> i j")
                 sim[i:ie, j:je] = block
                 if i != j:
                     sim[j:je, i:ie] = block.T
-                del M, block
+                del overlap, block
         sim /= (norms[:, None] * norms[None, :])
         sim.fill_diagonal_(-2.0)
         nbr_cos, nbr_idx = sim.topk(neighbours_top, dim=-1)
@@ -243,13 +243,9 @@ class Manifold:
             }).write_ipc(directory / f"composite_{composite_id:05d}.feather",
                           compat_level=pl.CompatLevel.oldest())
 
-            ev = self.eigvals[idx]
-            top32 = ev.abs().topk(32).indices
-            eigvals_top = ev[top32].sort(descending=True).values
-
             (directory / f"composite_{composite_id:05d}.json").write_text(json.dumps({
                 "composite_id": int(composite_id),
-                "eigvals_top": eigvals_top.tolist(),
+                "eigvals": self.eigvals[idx].tolist(),                  # full spectrum, eigh-ascending
                 "histogram": {
                     "counts": self.hist_counts[idx].tolist(),
                     "edges": self.hist_edges[idx].tolist(),

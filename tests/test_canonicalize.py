@@ -21,7 +21,7 @@ def _ae(kind, d_model=16, expansion=4, bottleneck=2):
 @pytest.mark.parametrize("kind", ["mixed", "combined"])
 def test_composite_invariant(kind):
     """The features f = (Lx)(Rx) are gauge-DEPENDENT (scale by 1/s_j); the composites
-    h = D·f absorb the inverse scale and ARE gauge-invariant."""
+    h = down·f absorb the inverse scale and ARE gauge-invariant."""
     ae = _ae(kind)
     x = torch.randn(32, ae.config.d_model, dtype=torch.float64)
     h_before = ae.down(ae(x))
@@ -53,31 +53,31 @@ def test_norms_unit_after(kind):
 def test_idempotent(kind):
     ae = _ae(kind)
     ae.canonicalize()
-    L1, R1, D1 = ae.left.weight.clone(), ae.right.weight.clone(), ae.down.weight.clone()
+    left1, right1, down1 = ae.left.weight.clone(), ae.right.weight.clone(), ae.down.weight.clone()
     ae.canonicalize()
-    assert torch.allclose(L1, ae.left.weight, atol=1e-12)
-    assert torch.allclose(R1, ae.right.weight, atol=1e-12)
-    assert torch.allclose(D1, ae.down.weight, atol=1e-12)
+    assert torch.allclose(left1, ae.left.weight, atol=1e-12)
+    assert torch.allclose(right1, ae.right.weight, atol=1e-12)
+    assert torch.allclose(down1, ae.down.weight, atol=1e-12)
 
 
 @pytest.mark.parametrize("kind", ["mixed", "combined"])
 def test_form_invariant(kind):
-    """B_k = Σ_j D[k,j]·(L_j R_jᵀ + R_j L_jᵀ)/2 must be unchanged."""
+    """B_k = Σ_j down[k,j]·(L_j R_jᵀ + R_j L_jᵀ)/2 must be unchanged."""
     ae = _ae(kind)
-    D, L, R = ae.down.weight, ae.left.weight, ae.right.weight
+    down, left, right = ae.down.weight, ae.left.weight, ae.right.weight
     k = 1
-    B_before = 0.5 * (einsum(D[k], L, R, "n, n a, n b -> a b")
-                      + einsum(D[k], R, L, "n, n a, n b -> a b"))
+    b_before = 0.5 * (einsum(down[k], left, right, "n, n a, n b -> a b")
+                      + einsum(down[k], right, left, "n, n a, n b -> a b"))
     ae.canonicalize()
-    D, L, R = ae.down.weight, ae.left.weight, ae.right.weight
-    B_after = 0.5 * (einsum(D[k], L, R, "n, n a, n b -> a b")
-                     + einsum(D[k], R, L, "n, n a, n b -> a b"))
-    assert torch.allclose(B_before, B_after, atol=1e-9)
+    down, left, right = ae.down.weight, ae.left.weight, ae.right.weight
+    b_after = 0.5 * (einsum(down[k], left, right, "n, n a, n b -> a b")
+                     + einsum(down[k], right, left, "n, n a, n b -> a b"))
+    assert torch.allclose(b_before, b_after, atol=1e-9)
 
 
 @pytest.mark.parametrize("kind", ["mixed", "combined"])
 def test_sign_pinned(kind):
-    """⟨L̂_j, R̂_j⟩ ≥ 0 for every feature after canonicalize."""
+    """⟨left̂_j, right̂_j⟩ ≥ 0 for every feature after canonicalize."""
     ae = _ae(kind)
     ae.canonicalize()
     cos = (ae.left.weight * ae.right.weight).sum(-1)
@@ -85,26 +85,26 @@ def test_sign_pinned(kind):
 
 
 def test_sparsifier_picks_by_canonical_d():
-    """With sparsifier active, after canonicalize the next mask is top-k on |D̃|, not |D|.
+    """With sparsifier active, after canonicalize the next mask is top-k on |dowñ|, not |down|.
 
-    Construct an AE where some D entries are large but their s_j is tiny — those phantom
-    features dominate top-k on |D| but should drop out under |D̃| = |D|·s_j.
+    Construct an AE where some down entries are large but their s_j is tiny — those phantom
+    features dominate top-k on |down| but should drop out under |dowñ| = |down|·s_j.
     """
     torch.manual_seed(0)
     ae = _ae("mixed", d_model=8, expansion=4, bottleneck=2)
-    # Inject the phantom pattern: shrink half the L and R rows by 100×.
+    # Inject the phantom pattern: shrink half the left and right rows by 100×.
     with torch.no_grad():
         idx = torch.arange(ae.config.d_features) % 2 == 0
         ae.left.weight[idx] *= 0.01
         ae.right.weight[idx] *= 0.01
 
     sp = Sparsifier([ae.down], nnz=0.5, total_steps=4, warmup=0.0, finetune=0.0)
-    # mask reflects |D| (phantoms can win)
+    # mask reflects |down| (phantoms can win)
     sp.step()
     mask_pre_active = sp.items[0][1].clone()
 
     ae.canonicalize()
-    # mask now reflects |D̃| (= |D|·s_j)
+    # mask now reflects |dowñ| (= |down|·s_j)
     sp.step()
     mask_post_active = sp.items[0][1].clone()
 

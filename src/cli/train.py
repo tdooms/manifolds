@@ -21,7 +21,6 @@ import wandb
 from omegaconf import DictConfig, OmegaConf
 from torch.backends import opt_einsum
 from torch.optim import Muon
-from torch.optim.lr_scheduler import LinearLR
 from tqdm import tqdm
 from transformers import AutoConfig
 
@@ -100,15 +99,17 @@ def main(cfg: DictConfig) -> None:
     optimizers = [Muon(weights, lr=cfg.muon_lr, weight_decay=0)]
     if scalars:
         optimizers.append(torch.optim.AdamW(scalars, lr=cfg.muon_lr, weight_decay=0))
-    schedulers = [LinearLR(opt, start_factor=1.0, end_factor=0.0, total_iters=cfg.steps) for opt in optimizers]
 
     # Top-k by gauge-invariant effective contribution: |D[k,j]|·‖L_j‖·‖R_j‖. Avoids phantom
     # features (large D, vanishing L/R) winning the mask.
     def importance(w, k):
         with torch.no_grad():
             s = (autoencoder.left.weight.norm(dim=1) * autoencoder.right.weight.norm(dim=1)).to(w.dtype)
-        score = w.abs() * s[None, :]
-        return (score >= score.flatten().topk(k).values[-1]).to(w.dtype)
+        score = (w.abs() * s[None, :]).flatten()
+        _, idx = score.topk(k)
+        mask = torch.zeros_like(score, dtype=w.dtype)
+        mask[idx] = 1
+        return mask.view_as(w)
 
     sparsifier = Sparsifier(
         autoencoder.sparsify,
@@ -140,7 +141,7 @@ def main(cfg: DictConfig) -> None:
         params = list(autoencoder.parameters())
         metrics["train/scale"] = scale.item()
         metrics["train/loss"] = loss.item()
-        metrics["train/learning_rate"] = schedulers[0].get_last_lr()[0]
+        metrics["train/learning_rate"] = optimizers[0].param_groups[0]["lr"]
         metrics["train/grad_norm"] = torch.nn.utils.get_total_norm([p.grad for p in params if p.grad is not None])
         metrics["train/weight_norm"] = torch.nn.utils.get_total_norm([p.data for p in params])
         metrics.setdefault("train/nnz", sparsifier.nnz)                     # AE-reported nnz wins (e.g. STE-mask)
@@ -154,8 +155,6 @@ def main(cfg: DictConfig) -> None:
 
         for opt in optimizers:
             opt.step()
-        for sch in schedulers:
-            sch.step()
         sparsifier.step()
 
     sparsifier.freeze()

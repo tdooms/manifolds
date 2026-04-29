@@ -28,9 +28,9 @@ class MixedWeighted(Mixed, kind="mixed-weighted", version=2):
     def loss_fn(self, x, scale):
         assert x.dim() == 2, "MixedWeighted.loss_fn expects flat (n, d_model)"
         f = self.left(x) * self.right(x)
-        D = ste_prune(self.down.weight)
-        h = f @ D.T
-        g = h @ D
+        down = ste_prune(self.down.weight)
+        h = f @ down.T
+        g = h @ down
 
         recon_sq = tiled_product(g, self.left.weight, self.right.weight, self.tiles, self.inds)
         cross = h.square().sum(-1)
@@ -48,6 +48,6 @@ class MixedWeighted(Mixed, kind="mixed-weighted", version=2):
     @torch.no_grad()
     def prune(self, tau: float = PRUNE_TAU):
         """Bake the STE mask into raw weights — call once before save."""
-        D = self.down.weight
-        threshold = D.abs().amax(dim=-1, keepdim=True) * tau
-        D.copy_(torch.where(D.abs() >= threshold, D, torch.zeros_like(D)))
+        down = self.down.weight
+        threshold = down.abs().amax(dim=-1, keepdim=True) * tau
+        down.copy_(torch.where(down.abs() >= threshold, down, torch.zeros_like(down)))

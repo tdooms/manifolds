@@ -14,9 +14,8 @@ import importlib
 import pkgutil
 
 import figures
+from cli.plot import CACHE  # single source of truth for paths
 from figures import _cache
-
-from cli.plot import CACHE                                                  # single source of truth for paths
 
 
 def _available() -> list[str]:

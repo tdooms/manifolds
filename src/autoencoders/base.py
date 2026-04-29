@@ -31,6 +31,7 @@ class Config:
         tags: tuple[str, ...] = (),         # extra suffixes on the saved-model name
         tiles: int | None = None,           # tiled bilinear product tile count; None = ceil(d_features/4096)
         k: int | None = None,               # TopK SAE: kept features per token
+        penalty: float = 0.1,               # composite-Gram participation-ratio decorrelation (Mixed/Combined)
     ):
         self.d_model = d_model
         self.layer = layer
@@ -44,6 +45,7 @@ class Config:
         self.tags = tuple(tags)
         self.tiles = tiles if tiles is not None else math.ceil(self.d_features / 4096)
         self.k = k
+        self.penalty = penalty
 
     @property
     def d_features(self) -> int:
@@ -98,14 +100,14 @@ class Autoencoder(nn.Module):
         if not self.sparsify:
             return
         [down] = self.sparsify
-        L, R = self.left.weight, self.right.weight
-        nl = L.norm(dim=1, keepdim=True).clamp_min(1e-30)
-        nr = R.norm(dim=1, keepdim=True).clamp_min(1e-30)
-        sign = (L * R).sum(-1, keepdim=True).sign()
+        left, right = self.left.weight, self.right.weight
+        nl = left.norm(dim=1, keepdim=True).clamp_min(1e-30)
+        nr = right.norm(dim=1, keepdim=True).clamp_min(1e-30)
+        sign = (left * right).sum(-1, keepdim=True).sign()
         sign[sign == 0] = 1                                                 # exactly-orthogonal feature: keep R as-is
 
-        L.div_(nl)
-        R.div_(nr).mul_(sign)
+        left.div_(nl)
+        right.div_(nr).mul_(sign)
         raw = down.parametrizations.weight.original if is_parametrized(down, "weight") else down.weight
         raw.mul_((nl * nr * sign).flatten().to(raw))
 

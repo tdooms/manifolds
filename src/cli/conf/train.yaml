@@ -33,7 +33,7 @@ muon_lr: 0.03
 seed: 0                   # streaming dataset shuffle + cache shuffle buffer
 
 sparsifier:
-  nnz: 1.0                # fraction of D weights kept (final target after warmup); 1.0 = off
+  nnz: 0.001              # fraction of D weights kept (final target after warmup); 1.0 = off
   warmup: 0.5             # anneal mask over the first <warmup> fraction of training
   finetune: 0.2           # freeze mask in the last <finetune> fraction of training
 
