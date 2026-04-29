@@ -3,8 +3,6 @@
   import { page } from "$app/state";
   import { BASE, NAME } from "$lib/data.js";
 
-  let view = $derived(page.url.searchParams.get("view") === "umap" ? "umap" : "scatter");
-
   let stats = $derived.by(() => {
     const m = page.data?.meta, idx = page.data?.index;
     if (!m || !idx) return null;
@@ -37,14 +35,6 @@
         <span>rank <span class="text-base-content">{stats.rank}</span></span>
         <span>support <span class="text-base-content">{stats.support}</span></span>
         <span>importance <span class="text-base-content">{stats.importance}</span></span>
-      </div>
-    {:else}
-      <div role="group" class="join">
-        {#each ["scatter", "umap"] as v}
-          <a
-            href="{base}/{v === 'scatter' ? '' : `?view=${v}`}"
-            class="join-item btn btn-xs normal-case font-normal {view === v ? 'btn-primary' : 'btn-ghost'}">{v}</a>
-        {/each}
       </div>
     {/if}
     <details class="dropdown dropdown-end">
