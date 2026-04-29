@@ -37,7 +37,9 @@
   <div class="flex items-baseline gap-2.5 min-w-0 text-xs font-mono text-base-content/45">
     <span class="tooltip tooltip-bottom cursor-help" data-tip="Model">{BASE}</span>
     <span class="text-base-content/20">/</span>
-    <span class="tooltip tooltip-bottom cursor-help truncate" data-tip="Autoencoder">{NAME}</span>
+    <div class="tooltip tooltip-bottom cursor-help flex min-w-0" data-tip="Autoencoder">
+      <span class="truncate">{NAME}</span>
+    </div>
     {#if stats}
       <span class="text-base-content/20">/</span>
       <span class="tooltip tooltip-bottom cursor-help" data-tip="Composite ID">{page.params.id}</span>
