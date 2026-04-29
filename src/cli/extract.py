@@ -35,7 +35,7 @@ def main(cfg: DictConfig) -> None:
     opt_einsum.strategy = "auto-hq"
 
     base = cfg.model_name.lower().split("/")[-1]
-    out = ACTIVATIONS / f"{base}-l{cfg.hook_layer:02d}-{cfg.hook_target}"
+    out = ACTIVATIONS / f"{base}-l{cfg.layer:02d}-{cfg.hook}"
 
     if (out / "manifest.json").exists() and not cfg.append:
         raise SystemExit(
@@ -58,8 +58,8 @@ def main(cfg: DictConfig) -> None:
         side-effect) while yielding only ``(acts, seq_idx, pos)`` to the writer."""
         gen = live_source(
             model_name=cfg.model_name,
-            layer=cfg.hook_layer,
-            hook_target=cfg.hook_target,
+            layer=cfg.layer,
+            hook=cfg.hook,
             data_name=cfg.data.name,
             data_subset=cfg.data.subset,
             sequence_length=cfg.data.sequence_length,
@@ -76,8 +76,8 @@ def main(cfg: DictConfig) -> None:
         out,
         meta={
             "model_name": cfg.model_name,
-            "hook_layer": cfg.hook_layer,
-            "hook_target": cfg.hook_target,
+            "layer": cfg.layer,
+            "hook": cfg.hook,
             "dataset_name": cfg.data.name,
             "dataset_subset": cfg.data.subset,
             "sequence_length": cfg.data.sequence_length,

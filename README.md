@@ -40,8 +40,11 @@ Five `uv run` entrypoints. Hydra-driven; `train.yaml` is the shared config, `ext
 | `uv run extract` | streamed HF dataset | `_activations/...` | [`extract.yaml`](src/cli/conf/extract.yaml) |
 | `uv run train` | `_activations/...` (cache) **or** base model (live) | `_weights/...` | [`train.yaml`](src/cli/conf/train.yaml) |
 | `uv run render` | `_activations/...` + `_weights/...` | `artifacts/manifolds/...` | (uses `train.yaml`) |
-| `uv run plot` | `src/figures/` | `artifacts/figures/` | — |
+| `uv run prepare <fig>` | `_weights/...`, `_activations/...` | `artifacts/figures/cache/<fig>/` (the data bottleneck) | — |
+| `uv run plot <fig>` | `artifacts/figures/cache/<fig>/` | `artifacts/figures/{pdf,png}/<fig>.{pdf,png}` | — |
 | `uv run refine` | (any source file) | `artifacts/review/<file>.json` (iterative claude-subagent code-taste loop) | — |
+
+`prepare` and `plot` are split by a strict data bottleneck: `prepare` is the only step that touches the GPU and produces the cached `compute()` output, `plot` is pure-render and reproduces the same figure from cache alone. Re-rendering after a render-only edit (palette, layout) is GPU-free; only math changes that affect `compute()` need a re-`prepare`.
 
 Both `extract` and `train` are **fail-fast** about state:
 

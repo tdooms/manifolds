@@ -18,8 +18,8 @@ machinery is owned by exactly one place.
 """
 import json
 import pathlib
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Iterator
 
 import torch
 from safetensors import safe_open
@@ -33,7 +33,7 @@ def live_source(
     *,
     model_name: str,
     layer: int,
-    hook_target: str,
+    hook: str,
     data_name: str,
     data_subset: str,
     sequence_length: int,
@@ -53,7 +53,7 @@ def live_source(
     Args:
         model_name: HuggingFace model id (e.g. ``"Qwen/Qwen3.5-0.8B"``).
         layer: 0-indexed transformer block to hook.
-        hook_target: ``"mlp"`` (post-attn residual into MLP) or ``"layer"`` (pre-block residual).
+        hook: ``"mlp"`` (post-attn residual into MLP) or ``"layer"`` (pre-block residual).
         data_name, data_subset: HuggingFace streaming dataset spec.
         sequence_length: max tokens per sequence (truncation + right-pad).
         seq_batch_size: sequences per LLM forward pass.
@@ -78,7 +78,7 @@ def live_source(
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     model = AutoModelForCausalLM.from_pretrained(model_name, dtype="auto", device_map="auto")
     model = torch.compile(model)
-    hooked = Hooked(model, hook_module(model, layer, hook_target))
+    hooked = Hooked(model, hook_module(model, layer, hook))
 
     dataset = load_dataset(data_name, name=data_subset, split="train", streaming=True)
     dataset = dataset.shuffle(seed=seed, buffer_size=10_000)
@@ -91,8 +91,11 @@ def live_source(
     loader = DataLoader(dataset, batch_size=seq_batch_size, num_workers=4, prefetch_factor=4, pin_memory=True)
 
     seq_offset = seq_offset_start
-    with torch.no_grad():
-        for batch in loader:
+    for batch in loader:
+        # Scope no_grad TIGHTLY around the LLM forward — yielding inside a
+        # `with torch.no_grad()` would suspend the generator with grad globally
+        # disabled, breaking the caller's loss.backward() in live training mode.
+        with torch.no_grad():
             batch = {k: v.to(hooked.device, non_blocking=True) for k, v in batch.items()}
             acts = hooked(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"])
             mask = batch["attention_mask"].bool()
@@ -101,14 +104,15 @@ def live_source(
             seq_idx = (torch.arange(b, device=hooked.device) + seq_offset)[:, None].expand(b, t)
             pos = torch.arange(t, device=hooked.device)[None, :].expand(b, t)
             seq_offset += b
-            yield acts[mask], seq_idx[mask], pos[mask], batch["input_ids"]
+            tensors = (acts[mask], seq_idx[mask], pos[mask], batch["input_ids"])
+        yield tensors
 
 
 @dataclass
 class Cache:
     """Iterable view over a sharded token-flat cache on disk.
 
-    Pass ``model_name`` / ``layer`` / ``hook_target`` / ``dataset_name`` /
+    Pass ``model_name`` / ``layer`` / ``hook`` / ``dataset_name`` /
     ``dataset_subset`` / ``sequence_length`` to validate the cache's manifest against
     your training config — any mismatch raises ``RuntimeError`` on the first ``__iter__``
     so `oops, wrong cache` becomes a fail-fast crash instead of a silent run.
@@ -117,7 +121,7 @@ class Cache:
     batch_size: int                         # token count per yielded batch
     model_name: str | None = None
     layer: int | None = None
-    hook_target: str | None = None
+    hook: str | None = None
     dataset_name: str | None = None
     dataset_subset: str | None = None
     sequence_length: int | None = None
@@ -144,8 +148,8 @@ class Cache:
         # ``None`` skips the check for that field (used by callers that don't care).
         for key, want in (
             ("model_name", self.model_name),
-            ("hook_layer", self.layer),
-            ("hook_target", self.hook_target),
+            ("layer", self.layer),
+            ("hook", self.hook),
             ("dataset_name", self.dataset_name),
             ("dataset_subset", self.dataset_subset),
             ("sequence_length", self.sequence_length),
@@ -180,7 +184,7 @@ class LiveCache:
     """
     model_name: str
     layer: int
-    hook_target: str
+    hook: str
     data_name: str
     data_subset: str
     sequence_length: int
@@ -190,12 +194,17 @@ class LiveCache:
     seq_offset_start: int = 0
 
     def __iter__(self):
+        # Stay on GPU through the whole pipeline. ``live_source`` yields GPU tensors,
+        # we buffer them on GPU, ``torch.cat`` runs on GPU, and the consumer's
+        # ``.to(device, non_blocking=True)`` is a no-op when the tensor is already
+        # on-device. Avoids a 32 MB round-trip per LLM batch that previously forced
+        # sync points and broke overlap with the streaming dataloader.
         bufs = {k: [] for k in COLUMNS}
         n = 0
         source = live_source(
             model_name=self.model_name,
             layer=self.layer,
-            hook_target=self.hook_target,
+            hook=self.hook,
             data_name=self.data_name,
             data_subset=self.data_subset,
             sequence_length=self.sequence_length,
@@ -204,7 +213,7 @@ class LiveCache:
             seq_offset_start=self.seq_offset_start,
         )
         for acts, seq_idx, pos, _ in source:                                # input_ids dropped at training time
-            for k, t in zip(COLUMNS, (acts.cpu(), seq_idx.cpu(), pos.cpu())):
+            for k, t in zip(COLUMNS, (acts, seq_idx, pos)):
                 bufs[k].append(t)
             n += acts.shape[0]
             while n >= self.batch_size:

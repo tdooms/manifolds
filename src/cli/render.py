@@ -37,7 +37,7 @@ def main(cfg: DictConfig) -> None:
     t0 = time.time()
 
     ae = Autoencoder.load(
-        cfg.model_name, cfg.autoencoder.kind, layer=cfg.hook_layer,
+        cfg.model_name, cfg.autoencoder.kind, layer=cfg.layer,
         expansion=cfg.autoencoder.expansion, version=cfg.autoencoder.version,
         bottleneck=cfg.autoencoder.bottleneck, hoyer=cfg.autoencoder.hoyer,
         tags=tuple(cfg.autoencoder.tags),
@@ -49,9 +49,9 @@ def main(cfg: DictConfig) -> None:
     base = cfg.model_name.lower().split("/")[-1]
     tokenizer = AutoTokenizer.from_pretrained(cfg.model_name)
     cache = Cache(
-        ACTIVATIONS / f"{base}-l{cfg.hook_layer:02d}-{cfg.hook_target}",
+        ACTIVATIONS / f"{base}-l{cfg.layer:02d}-{cfg.hook}",
         batch_size=cfg.data.batch_size * cfg.data.sequence_length,
-        model_name=cfg.model_name, layer=cfg.hook_layer, hook_target=cfg.hook_target,
+        model_name=cfg.model_name, layer=cfg.layer, hook=cfg.hook,
     )
 
     nnz_per = (down.abs() > 1e-10).sum(-1)

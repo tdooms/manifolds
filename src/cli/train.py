@@ -7,7 +7,7 @@
 When ``cfg.activations`` is ``null`` (default), training streams activations from the base
 model on-the-fly via :class:`LiveCache` — useful for layer sweeps where caching every
 layer to disk is wasteful. When set, it must point at a directory built by ``uv run extract``;
-the manifest is validated against ``model_name``, ``hook_layer``, ``hook_target``,
+the manifest is validated against ``model_name``, ``layer``, ``hook``,
 ``data.name``, ``data.subset``, ``data.sequence_length`` and any mismatch crashes
 immediately. There is no fall-through.
 
@@ -44,8 +44,8 @@ def main(cfg: DictConfig) -> None:
         # total_tokens assert.
         cache = LiveCache(
             model_name=cfg.model_name,
-            layer=cfg.hook_layer,
-            hook_target=cfg.hook_target,
+            layer=cfg.layer,
+            hook=cfg.hook,
             data_name=cfg.data.name,
             data_subset=cfg.data.subset,
             sequence_length=cfg.data.sequence_length,
@@ -53,7 +53,7 @@ def main(cfg: DictConfig) -> None:
             batch_size=target_tokens,
             seed=cfg.seed,
         )
-        d_model = AutoConfig.from_pretrained(cfg.model_name).hidden_size
+        d_model = AutoConfig.from_pretrained(cfg.model_name).get_text_config().hidden_size
         dtype = torch.bfloat16
     else:
         # Cache mode: validate every relevant manifest field; any mismatch crashes
@@ -63,8 +63,8 @@ def main(cfg: DictConfig) -> None:
             pathlib.Path(cfg.activations),
             batch_size=target_tokens,
             model_name=cfg.model_name,
-            layer=cfg.hook_layer,
-            hook_target=cfg.hook_target,
+            layer=cfg.layer,
+            hook=cfg.hook,
             dataset_name=cfg.data.name,
             dataset_subset=cfg.data.subset,
             sequence_length=cfg.data.sequence_length,
@@ -81,8 +81,8 @@ def main(cfg: DictConfig) -> None:
 
     autoencoder = Autoencoder.from_config(
         d_model=d_model,
-        layer=cfg.hook_layer,
-        hook_target=cfg.hook_target,
+        layer=cfg.layer,
+        hook=cfg.hook,
         **OmegaConf.to_container(cfg.autoencoder, resolve=True),
     ).cuda().type(dtype)
 
@@ -160,6 +160,14 @@ def main(cfg: DictConfig) -> None:
 
     sparsifier.freeze()
     autoencoder.save(cfg.model_name, push_to_hub=cfg.push_to_hub)
+
+    if cfg.promote:                                                         # immutable privileged copy
+        import shutil
+        src = WEIGHTS / base / autoencoder.config.name
+        dst = WEIGHTS / base / "production" / autoencoder.config.name
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst)
 
     if run:
         artifact = wandb.Artifact(autoencoder.config.name, type="autoencoder", metadata=vars(autoencoder.config))

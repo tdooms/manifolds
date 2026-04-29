@@ -34,12 +34,26 @@ fires when its bilinear form is large on the residual stream; the lines
 below are the 5 highest-intensity sampled contexts (±4 tokens, central
 token is the firing site).
 
-Pick the **{picked}** composites with the clearest, most nameable pattern —
-a specific syntax, domain, semantic class, language feature, etc. Skip
-composites whose contexts look noisy or arbitrary.
+Pick the **{picked}** composites with the clearest, most nameable pattern.
+
+Be **literal and conservative**. The label must reflect what is *actually
+visible* in those 5 contexts, not what they could plausibly relate to:
+
+  - If the contexts share only a single literal token, the label IS that
+    token — don't promote a recurring word to a broader topic that isn't
+    evidenced by the surrounding context.
+  - If 4/5 share a feature but the 5th is unrelated, that's acceptable —
+    note the dominant pattern.
+  - If you can't summarise the shared feature without inventing a category
+    that isn't in the contexts, skip the composite. Don't pad the list to
+    {picked}; return fewer rather than imagine structure.
+  - Genuinely interesting picks (specific syntax, domain, semantic class,
+    language feature, multi-token motif) are great — those are the goal.
+
+**Labels must be 2–4 words.** Short space in the UI; trim filler.
 
 Output STRICT JSON, no code fences, no commentary:
-{{"picks": [{{"id": <int>, "label": "<2-5 word description>"}}, ...]}}
+{{"picks": [{{"id": <int>, "label": "<2-4 word description>"}}, ...]}}
 
 Composites:
 {rows}

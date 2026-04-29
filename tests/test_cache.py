@@ -25,7 +25,7 @@ class FakeSource:
         return self.n_steps * self.batch
 
 
-META = {"model_name": "fake", "hook_layer": 0, "hook_target": "mlp", "batch_size": 4}
+META = {"model_name": "fake", "layer": 0, "hook": "mlp", "batch_size": 4}
 
 
 def _read_provenance(path):
@@ -118,13 +118,13 @@ def test_rerun_appends_to_existing_cache(tmp_path):
 
 def test_validates_manifest_fields(tmp_path):
     CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(FakeSource(4), steps=4)
-    list(Cache(tmp_path, batch_size=4, model_name="fake", layer=0, hook_target="mlp"))
+    list(Cache(tmp_path, batch_size=4, model_name="fake", layer=0, hook="mlp"))
     with pytest.raises(RuntimeError, match="model_name"):
         list(Cache(tmp_path, batch_size=4, model_name="other"))
-    with pytest.raises(RuntimeError, match="hook_layer"):
+    with pytest.raises(RuntimeError, match="layer"):
         list(Cache(tmp_path, batch_size=4, layer=99))
-    with pytest.raises(RuntimeError, match="hook_target"):
-        list(Cache(tmp_path, batch_size=4, hook_target="layer"))
+    with pytest.raises(RuntimeError, match="hook"):
+        list(Cache(tmp_path, batch_size=4, hook="layer"))
 
 
 def test_validation_skips_silently_when_field_is_none(tmp_path):

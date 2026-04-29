@@ -1,1 +1,2 @@
+from autoencoders.experimental.mixed_decorr import MixedDecorr
 from autoencoders.experimental.mixed_weighted import MixedWeighted

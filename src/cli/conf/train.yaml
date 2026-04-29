@@ -2,12 +2,12 @@ defaults:
   - _self_
 
 model_name: Qwen/Qwen3.5-0.8B
-hook_layer: 18
-hook_target: mlp          # 'layer' (residual stream input) or 'mlp' (mlp input)
+layer: 18
+hook: mlp                 # 'layer' (residual stream input) or 'mlp' (mlp input)
 
 # Path to a pre-extracted disk cache. null = live mode: stream activations from the base
 # model on-the-fly via LiveCache (slower per step, no disk usage — use for layer sweeps).
-# When set, the cache's manifest must match model_name / hook_layer / hook_target /
+# When set, the cache's manifest must match model_name / layer / hook /
 # data.sequence_length / data.batch_size / seed / data.name / data.subset, or train aborts.
 activations: null
 
@@ -24,7 +24,8 @@ data:
   name: HuggingFaceFW/fineweb-edu
   subset: sample-10BT
   sequence_length: 256
-  batch_size: 64           # tokens-per-LLM-batch; for cache mode this is independent of the cache's own batch_size
+  batch_size: 32           # tokens-per-LLM-batch; halved from 64 for ~2× sweep throughput. Independent
+                           # of the cache's own batch_size — that one is metadata, not validated.
 
 steps: 1024
 warmup_steps: 256
@@ -38,6 +39,8 @@ sparsifier:
 
 project: null             # wandb project; null disables wandb logging
 push_to_hub: false
+promote: false            # after save, also copy to _weights/<base>/production/<name>/ as
+                          # an immutable privileged archive (idempotent — overwrites the copy)
 
 hydra:
   job:

@@ -18,7 +18,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from loguru import logger
@@ -138,7 +138,7 @@ def refine(path: Path) -> list[dict]:
         except Exception as e:
             log.append({"cycle": n, "error": f"{type(e).__name__}: {e}"})
             break
-        log.append({"cycle": n, "ts": datetime.now(timezone.utc).isoformat(), **r})
+        log.append({"cycle": n, "ts": datetime.now(UTC).isoformat(), **r})
         score = r["rate"]["score"]
         n_cuts = len(r["rate"]["cuts"])
         logger.info(f"    score={score}/10 cuts={n_cuts} phase={r['phase']}")

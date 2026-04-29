@@ -31,7 +31,7 @@ class _IdAE(torch.nn.Module):
 
 
 def _build_cache(tmp_path, steps, batch=4, dim=8):
-    meta = {"model_name": "fake", "hook_layer": 0, "hook_target": "mlp", "batch_size": batch}
+    meta = {"model_name": "fake", "layer": 0, "hook": "mlp", "batch_size": batch}
     src = _RandomSource(steps, batch, dim)
     CacheWriter(tmp_path, meta=meta, buffer_size=1000, flush_size=8).write(src, steps=steps)
     return Cache(tmp_path, batch_size=batch)

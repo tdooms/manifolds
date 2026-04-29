@@ -69,6 +69,7 @@ ignore = [
 [project.scripts]
 train = "cli.train:main"
 extract = "cli.extract:main"
+prepare = "cli.prepare:main"
 plot = "cli.plot:main"
 render = "cli.render:main"
 curate = "cli.curate:main"

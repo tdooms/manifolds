@@ -26,7 +26,7 @@ class Config:
         bottleneck: int = 2,                # d_composites = d_model · bottleneck (Mixed/Combined only)
         hoyer: float = 0.0,                 # activation-Hoyer regulariser weight
         hoyer_w: float = 0.0,               # weight-Hoyer regulariser weight (mixed-weighted only)
-        hook_target: str = "mlp",           # "mlp" (post-attn residual) or "layer" (pre-block)
+        hook: str = "mlp",           # "mlp" (post-attn residual) or "layer" (pre-block)
         version: int = 2,                   # canonical = 2
         tags: tuple[str, ...] = (),         # extra suffixes on the saved-model name
         tiles: int | None = None,           # tiled bilinear product tile count; None = ceil(d_features/4096)
@@ -39,7 +39,7 @@ class Config:
         self.bottleneck = bottleneck
         self.hoyer = hoyer
         self.hoyer_w = hoyer_w
-        self.hook_target = hook_target
+        self.hook = hook
         self.version = version
         self.tags = tuple(tags)
         self.tiles = tiles if tiles is not None else math.ceil(self.d_features / 4096)
