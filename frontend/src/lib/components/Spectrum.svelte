@@ -32,6 +32,11 @@
       xAxis: { type: "category", show: false, data: values.map((_, i) => i) },
       yAxis: {
         type: "value",
+        // Symmetric range so the zero line sits in the middle and positive /
+        // negative bars get equal visual weight. ECharts accepts min/max as
+        // functions over the data extent.
+        min: ({ min, max }) => -Math.max(Math.abs(min), Math.abs(max)),
+        max: ({ min, max }) =>  Math.max(Math.abs(min), Math.abs(max)),
         splitNumber: 4,
         axisLabel: {
           fontSize: 11, color: t.faint,

@@ -1,20 +1,22 @@
 <script>
   import { base } from "$app/paths";
+  import { page } from "$app/state";
   import Overview from "$lib/components/Overview.svelte";
   import { BASE, NAME, padId } from "$lib/data.js";
 
   let { data } = $props();
   let index = $derived(data.index);
 
-  // Overview can be plotted in three coordinate systems. Density × eff_rank is
-  // the "natural" view; UMAP / PCA pull cluster structure out of the bilinear
-  // forms (when there is any — most composites are near-orthogonal).
-  let view = $state("scatter");
+  // View lives in the URL (`?view=umap`) so back/forward + bookmarks just work.
+  let view = $derived(page.url.searchParams.get("view") === "umap" ? "umap" : "scatter");
 
   let composites = $derived(index.ids.map((id) => {
-    const c = { id, density: index.density[id], eff_rank: index.eff_rank[id], nnz: index.nnz[id] };
+    const c = {
+      id,
+      density: index.density[id], eff_rank: index.eff_rank[id],
+      nnz: index.nnz[id], importance: index.importance[id],
+    };
     if (view === "umap") [c.x, c.y] = index.umap_xy[id];
-    else if (view === "pca") [c.x, c.y] = index.pca_xy[id];
     else { c.x = c.density; c.y = c.eff_rank; }
     return c;
   }));
@@ -27,7 +29,6 @@
   const labels = {
     scatter: { x: "density", y: "effective rank" },
     umap: { x: "UMAP-1", y: "UMAP-2" },
-    pca: { x: "PCA-1", y: "PCA-2" },
   };
 </script>
 
@@ -39,13 +40,12 @@
       <div class="flex items-end justify-between gap-4 flex-wrap">
         <h1 class="text-2xl">composite landscape</h1>
         <div role="group" class="join">
-          {#each ["scatter", "umap", "pca"] as v}
-            <button
-              type="button"
-              onclick={() => (view = v)}
+          {#each ["scatter", "umap"] as v}
+            <a
+              href="{base}/{v === 'scatter' ? '' : `?view=${v}`}"
               class="join-item btn btn-sm normal-case font-normal {view === v ? 'btn-primary' : 'btn-ghost'}">
               {v}
-            </button>
+            </a>
           {/each}
         </div>
       </div>

@@ -17,9 +17,6 @@ export function parseIPC(buffer) {
   return cols;
 }
 
-export const loadFeather = async (url) =>
-  parseIPC(await (await fetch(url)).arrayBuffer());
-
 const Q = 1 / 32767;
 
 /**

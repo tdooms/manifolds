@@ -71,7 +71,7 @@
         // ECharts auto-fits bar width on a value axis to the smallest x-spacing,
         // i.e. one bin. Removing `large` mode + zero-border makes them touch.
         data: counts.map((c, i) => ({
-          value: [centers[i], Math.max(1, c)],
+          value: [centers[i], c],
           itemStyle: { color: centers[i] >= 0 ? t.primary : t.error, borderWidth: 0 },
         })),
         barWidth: "100%",

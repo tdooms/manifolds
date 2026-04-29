@@ -20,7 +20,6 @@ import torch
 from einops import einsum
 from loguru import logger
 from omegaconf import DictConfig
-from sklearn.decomposition import PCA
 from transformers import AutoTokenizer
 from umap import UMAP
 
@@ -97,16 +96,19 @@ def main(cfg: DictConfig) -> None:
     density = ((m_obj.h_abs_sum / m_obj.h_sq_sum.sqrt().clamp_min(1e-10) - 1.0)
                / (n**0.5 - 1.0)).clamp(min=0, max=1).tolist()
     abs_eig = m_obj.eigvals.abs()
-    eff_ranks = (abs_eig.sum(dim=-1).square()
-                 / abs_eig.square().sum(dim=-1).clamp_min(1e-12)).tolist()
+    sq_eig_sum = abs_eig.square().sum(dim=-1)                                   # ‖B_k‖²_F
+    eff_ranks = (abs_eig.sum(dim=-1).square() / sq_eig_sum.clamp_min(1e-12)).tolist()
+    # Wick-corrected self-Gram for x ~ N(0, I): E[(xᵀBx)²] = tr(B)² + 2‖B‖²_F.
+    # Diagonal of analysis.similarity.gram(ae, ae); the data-aware importance.
+    wick = m_obj.eigvals.sum(-1).square() + 2 * sq_eig_sum
+    importance = (wick / wick.sum()).tolist()
 
     # Top-20 |λ| as fingerprint. Most composites are near-orthogonal in form-space
     # so a richer fingerprint wouldn't help UMAP cluster anything anyway.
     fp = abs_eig.topk(20, dim=-1).values.tolist()
-    pca2 = PCA(n_components=2).fit_transform(fp).tolist()
-    umap2 = UMAP(n_components=2, random_state=0,
+    umap2 = UMAP(n_components=2, random_state=0, spread=10.0,
                  n_neighbors=min(15, m - 1)).fit_transform(fp).tolist()
-    logger.info(f"UMAP + PCA done   cum {time.time()-t0:.1f}s")
+    logger.info(f"UMAP done   cum {time.time()-t0:.1f}s")
 
     (out / "index.json").write_text(json.dumps({
         "model_name": cfg.model_name,
@@ -114,9 +116,9 @@ def main(cfg: DictConfig) -> None:
         "ids": composite_ids,
         "density": {int(cid): float(density[i]) for i, cid in enumerate(composite_ids)},
         "eff_rank": {int(cid): float(eff_ranks[i]) for i, cid in enumerate(composite_ids)},
+        "importance": {int(cid): float(importance[i]) for i, cid in enumerate(composite_ids)},
         "nnz": {int(cid): int(nnz_per[cid].item()) for cid in composite_ids},
         "umap_xy": {int(cid): umap2[i] for i, cid in enumerate(composite_ids)},
-        "pca_xy": {int(cid): pca2[i] for i, cid in enumerate(composite_ids)},
     }, indent=2))
 
     vocab = {int(t): tokenizer.decode([int(t)]).replace("\n", " ⏎ ").replace("\t", " ⇥ ")

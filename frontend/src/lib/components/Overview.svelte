@@ -1,6 +1,7 @@
 <script>
   import { base } from "$app/paths";
   import { goto } from "$app/navigation";
+  import { number as echartsNumber } from "echarts";
   import { bindChart } from "../echart.js";
   import { padId } from "../data.js";
   import { theme } from "../theme.js";
@@ -19,12 +20,19 @@
     if (!chart || !composites) return;
     const t = theme();
     const data = composites.map((c) => ({
-      value: [c.x, c.y, c.nnz, c.id, c.density, c.eff_rank],
+      value: [c.x, c.y, c.nnz, c.id, c.density, c.eff_rank, c.importance],
       name: String(c.id),
     }));
-    // ECharts visualMap defaults max=200 when not set; bind to actual nnz range.
-    let nnzMin = Infinity, nnzMax = -Infinity;
-    for (const c of composites) { if (c.nnz < nnzMin) nnzMin = c.nnz; if (c.nnz > nnzMax) nnzMax = c.nnz; }
+    // ECharts visualMap doesn't auto-derive bounds (VisualMapModel.js: "we do
+    // not support the feature 'auto min/max'") — compute extent and round to
+    // nice numbers via ECharts' own `nice()` (the helper its axes use).
+    const nnz = composites.map((c) => c.nnz);
+    const nnzMin = echartsNumber.nice(Math.min(...nnz), true);
+    const nnzMax = echartsNumber.nice(Math.max(...nnz), false);
+    // Importance is heavy-tailed; map sqrt to point-radius pixels for a fair
+    // visual range. Smallest dot 4px, largest ~22px at the production AE.
+    const impMax = Math.max(...composites.map((c) => c.importance));
+    const symSize = (val) => 4 + 18 * Math.sqrt(val[6] / impMax);
     chart.set({
       backgroundColor: "transparent",
       animationDuration: 350,
@@ -38,7 +46,8 @@
           `<b>composite ${p.value[3]}</b><br>` +
           `<span style="color:${t.muted}">density</span> ${p.value[4].toFixed(3)}<br>` +
           `<span style="color:${t.muted}">eff. rank</span> ${p.value[5].toFixed(2)}<br>` +
-          `<span style="color:${t.muted}">nnz</span> ${p.value[2]}`,
+          `<span style="color:${t.muted}">nnz</span> ${p.value[2]}<br>` +
+          `<span style="color:${t.muted}">importance</span> ${p.value[6].toExponential(2)}`,
       },
       xAxis: {
         type: "value", name: xLabel, nameLocation: "middle", nameGap: 36,
@@ -69,7 +78,7 @@
       series: [{
         type: "scatter",
         data,
-        symbolSize: 12,
+        symbolSize: symSize,
         itemStyle: { opacity: 0.7 },
         emphasis: {
           focus: "self", scale: 1.6,

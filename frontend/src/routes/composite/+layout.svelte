@@ -4,10 +4,10 @@
   import ManifoldScene from "$lib/components/ManifoldScene.svelte";
   import { BASE, NAME, padId } from "$lib/data.js";
 
-  let { data, children } = $props();
+  let { children } = $props();
 
-  let paddedId = $derived(page.params.id);
   let meta = $derived(page.data.meta);
+  let points = $derived(page.data.points);
   let neighbours = $derived(meta?.neighbours_top20 ?? []);
 </script>
 
@@ -40,9 +40,7 @@
   </aside>
 
   <section class="relative bg-base-100">
-    {#if meta}
-      <ManifoldScene {paddedId} {meta} vocab={data.vocab} />
-    {/if}
+    <ManifoldScene {points} />
   </section>
 
   <aside class="flex flex-col p-8 overflow-hidden gap-7 min-h-0">
