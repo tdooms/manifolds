@@ -45,7 +45,7 @@ from autoencoders.utils import Cache
 # Hardcoded so this CLI works without Hydra. Match cli/conf/train.yaml defaults.
 BATCH_SIZE_SEQS = 32
 SEQUENCE_LENGTH = 256
-STEPS = 64
+STEPS = 256                                                                     # cache batches streamed → ~2M tokens at our defaults
 TOPK = 64
 TOP_PER_COMPOSITE = 5                                                           # contexts shown to Claude per composite
 N_PICKS = 20                                                                    # top picks for the sidebar in --picks-only
@@ -255,7 +255,7 @@ def main() -> None:
     eigvals, Utop, Ltop = topk_eigh(ChunkedForms(), TOPK, chunk=128)
     logger.info(f"eigh + top-{TOPK} done   cum {time.time()-t0:.1f}s")
 
-    m_obj = Manifold(ae, cache, Utop, Ltop, eigvals, steps=STEPS, k=2**15)
+    m_obj = Manifold(ae, cache, Utop, Ltop, eigvals, steps=STEPS, k=2**13)
     logger.info(f"streamed cache, k={m_obj.feats.shape[1]} × {m}   cum {time.time()-t0:.1f}s")
 
     out = MANIFOLDS / base / name

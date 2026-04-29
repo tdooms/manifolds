@@ -119,7 +119,7 @@ The two-panel figure rendered by [src/figures/sweeps.py](src/figures/sweeps.py) 
 
 The figure currently renders mock data; falls back to `LAYER_MOCK` / `HOYER_MOCK` per cell when a checkpoint or cache is missing.
 
-**Step 1 — pre-harvest activation caches** (~5.5 hr, ~16 GB each)
+#### Step 1 — pre-harvest activation caches (~5.5 hr, ~16 GB each)
 
 ```bash
 for L in 0 2 4 6 8 10 12 14 16 20 22; do uv run extract layer=$L; done
@@ -127,31 +127,31 @@ for L in 0 2 4 6 8 10 12 14 16 20 22; do uv run extract layer=$L; done
 
 Each cache holds `1024 × 32 × 256 ≈ 8 M` tokens — exactly enough for one 1024-step training run. Layer 18 already exists at `_activations/qwen3.5-0.8b-l18-mlp/`.
 
-**Step 2 — layer sweep** (3 kinds × 12 layers = 36 runs, ~9 hr)
+#### Step 2 — layer sweep (3 kinds × 12 layers = 36 runs, ~9 hr; `promote=true` auto-archives each)
 
 ```bash
 # Mixed (with the closed-form decorrelation penalty enabled by yaml default)
 uv run train --multirun \
   layer=0,2,4,6,8,10,12,14,16,18,20,22 \
   autoencoder.kind=mixed autoencoder.expansion=16 autoencoder.bottleneck=8 \
-  autoencoder.hoyer=0.3 'autoencoder.tags=[lsweep]' project=bae
+  autoencoder.hoyer=0.3 'autoencoder.tags=[lsweep]' project=bae promote=true
 
 # Vanilla (no D bottleneck)
 uv run train --multirun \
   layer=0,2,4,6,8,10,12,14,16,18,20,22 \
   autoencoder.kind=vanilla autoencoder.expansion=16 \
-  autoencoder.hoyer=0.3 'autoencoder.tags=[lsweep]' project=bae
+  autoencoder.hoyer=0.3 'autoencoder.tags=[lsweep]' project=bae promote=true
 
 # Top-K SAE baseline (k=64, no Hoyer in loss)
 uv run train --multirun \
   layer=0,2,4,6,8,10,12,14,16,18,20,22 \
   autoencoder.kind=topk autoencoder.expansion=16 autoencoder.k=64 \
-  'autoencoder.tags=[lsweep]' project=bae
+  'autoencoder.tags=[lsweep]' project=bae promote=true
 ```
 
-Resolves cache automatically via `_activations/qwen3.5-0.8b-l<NN>-mlp` (set in train flow); each saves to `<kind>-v2-l<NN>-...-lsweep`.
+Resolves cache automatically via `_activations/qwen3.5-0.8b-l<NN>-mlp` (set in train flow); each saves to `<kind>-v2-l<NN>-...-lsweep` and is mirrored under `_weights/qwen3.5-0.8b/production/`.
 
-**Step 3 — hoyer sweep at layer 18** (2 kinds × 11 hoyers = 22 runs, ~5.5 hr)
+#### Step 3 — hoyer sweep at layer 18 (2 kinds × 11 hoyers = 22 runs, ~5.5 hr; auto-promoted)
 
 ```bash
 # Mixed
@@ -159,19 +159,19 @@ uv run train --multirun \
   activations=_activations/qwen3.5-0.8b-l18-mlp \
   autoencoder.kind=mixed autoencoder.expansion=16 autoencoder.bottleneck=8 \
   autoencoder.hoyer=0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0 \
-  'autoencoder.tags=[hsweep]' project=bae
+  'autoencoder.tags=[hsweep]' project=bae promote=true
 
 # Vanilla
 uv run train --multirun \
   activations=_activations/qwen3.5-0.8b-l18-mlp \
   autoencoder.kind=vanilla autoencoder.expansion=16 \
   autoencoder.hoyer=0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0 \
-  'autoencoder.tags=[hsweep]' project=bae
+  'autoencoder.tags=[hsweep]' project=bae promote=true
 ```
 
 Granularity matches `HOYERS = (0.0, 0.1, …, 1.0)` in [src/figures/sweeps.py](src/figures/sweeps.py).
 
-**Step 4 — render**
+#### Step 4 — render
 
 ```bash
 uv run plot sweeps -r        # -r ignores the figure cache and rebuilds from the new checkpoints
