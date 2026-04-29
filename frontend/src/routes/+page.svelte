@@ -32,7 +32,7 @@
 
 <svelte:head><title>bae · overview</title></svelte:head>
 
-<div class="grid grid-cols-[22rem_1fr] grid-rows-1 h-full divide-x divide-base-200">
+<div class="grid grid-cols-[20rem_1fr] grid-rows-1 h-full divide-x divide-base-200">
   <CompositeList
     title={`${curated ? "curated" : "lowest density"} · top ${sidebar.length}`}
     items={sidebar} />

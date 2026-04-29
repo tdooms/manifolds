@@ -13,13 +13,13 @@
     .map(([id, cos]) => ({ id, label: curatedById[id] ?? null, value: cos.toFixed(3) })));
 </script>
 
-<div class="grid grid-cols-[14rem_1fr_28rem] grid-rows-1 h-full divide-x divide-base-200">
+<div class="grid grid-cols-[20rem_1fr_28rem] grid-rows-1 h-full divide-x divide-base-200">
   <CompositeList title="nearest 20 · similarity" items={neighbours} />
 
   <section class="relative bg-base-100">
     <ManifoldScene {points} />
     <div
-      class="tooltip tooltip-right tooltip-info absolute bottom-3 left-3"
+      class="tooltip tooltip-top absolute bottom-3 left-3"
       data-tip="Reservoir-weighted by (‖feats‖+ε)⁴ — points far from origin are over-represented vs. natural frequency.">
       <button class="btn btn-circle btn-sm bg-base-200 border-base-300 text-base-content/70 hover:bg-base-300 hover:text-base-content" aria-label="sampling info">?</button>
     </div>

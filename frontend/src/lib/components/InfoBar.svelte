@@ -47,8 +47,8 @@
   {#if stats}
     <div class="ml-auto flex items-center gap-9 shrink-0 pr-1">
       {#each stats as [label, value, tip]}
-        <div class="tooltip tooltip-bottom flex flex-col cursor-help" data-tip={tip}>
-          <span class="text-[10px] uppercase tracking-wider text-base-content/45 leading-none border-b border-dotted border-base-content/15 self-start pb-px">
+        <div class="tooltip tooltip-bottom flex flex-col items-center cursor-help" data-tip={tip}>
+          <span class="text-[10px] uppercase tracking-wider text-base-content/45 leading-none border-b border-dotted border-base-content/15 pb-px">
             {label}
           </span>
           <span class="text-sm font-mono tabular-nums text-base-content mt-1.5">{value}</span>
