@@ -14,8 +14,13 @@
 <div class="grid grid-cols-[14rem_1fr_28rem] grid-rows-1 h-full divide-x divide-base-200">
   <CompositeList title="nearest 20 · similarity" items={neighbours} />
 
-  <section class="bg-base-100">
+  <section class="relative bg-base-100">
     <ManifoldScene {points} />
+    <div
+      class="tooltip tooltip-right tooltip-info absolute bottom-3 left-3"
+      data-tip="Reservoir-weighted by (‖feats‖+ε)⁴ — points far from origin are over-represented vs. natural frequency.">
+      <button class="btn btn-circle btn-xs btn-ghost text-base-content/30 hover:text-base-content/70" aria-label="sampling info">?</button>
+    </div>
   </section>
 
   <aside class="flex flex-col gap-6 px-6 py-6 overflow-hidden min-h-0">
