@@ -1,15 +1,26 @@
-"""3D bilinear-form scatter on a token-flat cache, streamed once, sampled online.
+"""3D bilinear-form scatter via top-K eigenrepresentation, streamed once.
 
-For each composite k, eigh(B_k) gives the eigvecs; we project x onto the top-3 by |λ| (3D
-basis) and color by intensity = xᵀ|B|x ≥ 0 (PSD operator-absolute, no cancellation).
+Each composite's bilinear form ``B_k`` is a sum of ``nnz_per[k]`` symmetrised rank-2
+outer products, so its rank is bounded by ``2·nnz_per[k]`` — at our sparsity that's
+~32. Storing the top-K eigvec/val pair (K=64) is *exact*, not an approximation, and
+shrinks the GPU footprint from O(m·d²) → O(m·d·K) — the difference between OOM and
+fitting in a few GB at m=8000 alive composites.
 
-The streaming pass keeps a per-composite weighted reservoir of size k on the GPU
-(Efraimidis-Spirakis A-ES, vectorised as a per-step `topk` over `cat([heap_keys, new_keys])`).
-No `(n, m, …)` accumulators — memory is O(m · k) regardless of stream length.
+For each token ``x`` and composite ``k``:
+    proj_k         = U_topk^T x                                    (K-dim)
+    h_k            = Σ_a Λ_k[a] · proj_k[a]²                       (signed)
+    intensity_k    = Σ_a |Λ_k[a]| · proj_k[a]²                     (PSD, no cancel)
+    feats_k        = proj_k[:3]                                    (top-3 dirs)
 
-Composites are processed in chunks for both eigendecomposition (chunked `eigh` keeps
-peak GPU usage bounded) and the inner streaming kernel (each chunk holds its own forms
-+ |B| operators while the cache batch streams through).
+The streaming pass maintains a per-composite **weighted reservoir** of size k on the
+GPU (Efraimidis–Spirakis A-ES) — no ``(n, m, …)`` accumulator over the full stream.
+Importance weight is ``(‖feats‖ + mean_norm).pow(4)`` matching the legacy `multinomial`
+sampler; ``mean_norm`` is estimated from the first cache batch (warm-up) instead of a
+separate 64-step pre-pass.
+
+Frobenius-cosine neighbours are computed in the same top-K basis via
+    ⟨B_i, B_j⟩_F = Σ_a Σ_b Λ_i[a] Λ_j[b] (u_i[a]ᵀ u_j[b])²
+which costs O(m² · K²) — fast enough to bake into the constructor.
 """
 import json
 import pathlib
@@ -21,62 +32,78 @@ from tqdm import tqdm
 
 
 @torch.no_grad()
-def _chunked_eigh(forms, chunk):
-    """Top-3-by-|λ| bases, full eigvals, and |B| = U |Λ| Uᵀ — all chunked to bound peak GPU."""
-    m, d, _ = forms.shape
-    eigvals = forms.new_zeros(m, d)
-    bases = forms.new_zeros(m, d, 3)
-    abs_forms = forms.new_zeros(m, d, d)
-    for s in range(0, m, chunk):
-        e = min(s + chunk, m)
-        ev, U = torch.linalg.eigh(forms[s:e])
-        top3 = ev.abs().topk(3, dim=-1).indices
+def topK_eigh(forms_chunked, K, chunk=256):
+    """Top-K eigvecs/vals from a (m, d, d) symmetric forms tensor, computed in
+    chunks so the (m, d, d) input never has to fit on a single device. The
+    forms argument can either be the full tensor or a callable ``forms_chunked(s, e)``
+    yielding the slice ``forms[s:e]`` on demand (used by render.py to avoid
+    materialising the full m·d² tensor at scale).
+    """
+    if callable(forms_chunked):
+        # Shape probe via a single-element slice
+        sample = forms_chunked(0, 1)
+        m_total = forms_chunked.m
+        d = sample.shape[1]
+        device = sample.device
+        del sample
+    else:
+        m_total, d, _ = forms_chunked.shape
+        device = forms_chunked.device
+
+    eigvals = torch.zeros(m_total, d, device=device)
+    Utop = torch.zeros(m_total, d, K, device=device)
+    Ltop = torch.zeros(m_total, K, device=device)
+    for s in range(0, m_total, chunk):
+        e = min(s + chunk, m_total)
+        F = forms_chunked(s, e) if callable(forms_chunked) else forms_chunked[s:e]
+        ev, U = torch.linalg.eigh(F)
         eigvals[s:e] = ev.float()
-        bases[s:e] = U.take_along_dim(top3.unsqueeze(1), dim=2).float()
-        abs_forms[s:e] = einsum(U, ev.abs(), U, "m a w, m w, m b w -> m a b").float()
-    return eigvals, bases, abs_forms
+        idx = ev.abs().topk(K, dim=-1).indices
+        Utop[s:e] = U.take_along_dim(idx.unsqueeze(1), dim=2).float()
+        Ltop[s:e] = ev.gather(-1, idx).float()
+        del F, ev, U
+    return eigvals, Utop, Ltop
 
 
 class Manifold:
     """Online weighted reservoir per composite over a token-flat cache stream.
 
-    Public outputs after construction:
-        eigvals       (m, d)             full spectrum per composite
-        bases         (m, d, 3)          top-3 |λ| eigvectors per composite (on device)
-        feats         (m, k, 3)          sampled-token projections in unit-ball coords
-        intensity     (m, k)             sampled-token intensity (raw float)
-        seq_idx       (m, k)             provenance for context lookup
-        pos           (m, k)             provenance for context lookup
-        hist_counts   (m, hist_bins)     histogram of signed h across the full stream
-        hist_edges    (hist_bins+1,)     bin edges of the histogram
-        h_abs_sum     (m,)               Σ |h| per composite — exact Hoyer numerator
-        h_sq_sum      (m,)               Σ h² per composite — exact Hoyer denominator²
-        n_tokens      int                total tokens streamed
-        forms         (m, d, d)          original bilinear forms, kept on device for similarity
+    Public outputs (all on CPU after construction unless noted):
+        eigvals     (m, d)            full spectrum per composite
+        feats       (m, k, 3)         sampled-token top-3 projections
+        intensity   (m, k)            sampled-token intensity (raw)
+        seq_idx     (m, k)            provenance for context lookup
+        pos         (m, k)            provenance for context lookup
+        hist_counts (m, hist_bins)    histogram of signed h across the full stream
+        hist_edges  (hist_bins+1,)
+        h_abs_sum   (m,)              Σ |h| per composite — exact Hoyer numerator
+        h_sq_sum    (m,)              Σ h² per composite — exact Hoyer denominator²
+        n_tokens    int
+        nbr_idx     (m, neighbours_top)   neighbour ids per composite, descending cosine
+        nbr_cos     (m, neighbours_top)   cosines
     """
 
-    def __init__(self, autoencoder, cache, forms, *, k=8000, chunk=256,
-                 hist_bins=64, hist_range=(-50.0, 50.0), steps=64):
+    def __init__(self, autoencoder, cache, Utop, Ltop, eigvals,
+                 *, k=8000, chunk=256, steps=64, neighbours_top=20,
+                 hist_bins=64, hist_range=(-50.0, 50.0)):
         device = next(autoencoder.parameters()).device
-        forms = forms.to(device).float()
-        m, d, _ = forms.shape
+        Utop = Utop.to(device).float()
+        Ltop = Ltop.to(device).float()
+        m, d, K = Utop.shape
 
-        eigvals, bases, abs_forms = _chunked_eigh(forms, chunk)
+        # First-batch warm-up: per-composite mean of |proj[:3]|. A single batch
+        # is plenty; the legacy 64-step pre-pass was wasted I/O.
+        cache_iter = iter(cache)
+        first_acts, first_s, first_p = next(cache_iter)
+        x0 = first_acts.to(device, non_blocking=True).float()
+        mean_norm = torch.zeros(m, device=device)
+        for cs in range(0, m, chunk):
+            ce = min(cs + chunk, m)
+            proj0 = einsum(x0, Utop[cs:ce, :, :3], "n a, m a k -> n m k")
+            mean_norm[cs:ce] = proj0.norm(dim=-1).mean(dim=0)
+        mean_norm.clamp_min_(1e-8)
 
-        # Pass 1: mean of the per-composite top-3-projection norm. The legacy
-        # importance weight (norm + mean).pow(4) needs the mean upfront.
-        mean_acc = forms.new_zeros(m)
-        n_acc = 0
-        for _, (acts, _, _) in tqdm(zip(range(steps), cache), total=steps, desc="mean-norm"):
-            x = acts.to(device, non_blocking=True).float()
-            for s in range(0, m, chunk):
-                e = min(s + chunk, m)
-                feats = einsum(x, bases[s:e], "n a, m a k -> n m k")
-                mean_acc[s:e] += feats.norm(dim=-1).sum(dim=0)
-            n_acc += x.shape[0]
-        mean_norm = (mean_acc / n_acc).clamp_min(1e-8)
-
-        # GPU-resident reservoir: log-space A-ES key u^(1/w) ≡ log(u)/w.
+        # GPU-resident reservoir, log-space A-ES key u^(1/w) ≡ log(u)/w.
         heap_keys = torch.full((m, k), float("-inf"), device=device)
         heap_feats = torch.zeros((m, k, 3), device=device)
         heap_intensity = torch.zeros((m, k), device=device)
@@ -85,61 +112,80 @@ class Manifold:
 
         edges = torch.linspace(hist_range[0], hist_range[1], hist_bins + 1, device=device)
         h_counts = torch.zeros(m, hist_bins, device=device, dtype=torch.int64)
-        # Exact Hoyer accumulators (the histogram approximation overcounts magnitude
-        # near zero — bin centres are non-zero — and gives wrong density).
         h_abs_sum = torch.zeros(m, device=device)
         h_sq_sum = torch.zeros(m, device=device)
         n_tokens = 0
 
-        for _, (acts, s_idx, p_idx) in tqdm(zip(range(steps), cache), total=steps, desc="reservoir"):
-            x = acts.to(device, non_blocking=True).float()
+        def step(x, s_idx, p_idx):
+            nonlocal n_tokens
             n = x.shape[0]
             n_tokens += n
-            s_idx = s_idx.to(device, non_blocking=True).int()
-            p_idx = p_idx.to(device, non_blocking=True).int()
-
             for cs in range(0, m, chunk):
                 ce = min(cs + chunk, m)
-                feats = einsum(x, bases[cs:ce], "n a, m a k -> n m k")           # (n, c, 3)
-                intensity = einsum(x, abs_forms[cs:ce], x, "n a, m a c, n c -> n m")
-                h = einsum(x, forms[cs:ce], x, "n a, m a c, n c -> n m")        # (n, c)
+                proj = einsum(x, Utop[cs:ce], "n a, m a k -> n m k")               # (n, c, K)
+                L = Ltop[cs:ce]
+                h = einsum(proj, L, proj, "n m k, m k, n m k -> n m")              # signed
+                intensity = einsum(proj, L.abs(), proj, "n m k, m k, n m k -> n m")
+                feats = proj[:, :, :3]                                              # top-3 by |λ|
 
-                bin_idx = torch.bucketize(h, edges) - 1
-                bin_idx.clamp_(0, hist_bins - 1)
-                bin_idx_T = bin_idx.T.contiguous()
+                bin_idx = (torch.bucketize(h, edges) - 1).clamp(0, hist_bins - 1).T.contiguous()
                 h_counts[cs:ce].scatter_add_(
-                    1, bin_idx_T, torch.ones_like(bin_idx_T, dtype=torch.int64))
+                    1, bin_idx, torch.ones_like(bin_idx, dtype=torch.int64))
                 h_abs_sum[cs:ce] += h.abs().sum(0)
                 h_sq_sum[cs:ce] += h.square().sum(0)
 
-                # A-ES key: log(u) / w (log-space u^(1/w))
                 weight = (feats.norm(dim=-1) + mean_norm[cs:ce]).pow(4)
                 u = torch.rand(n, ce - cs, device=device).clamp_min(1e-30)
-                new_keys = torch.log(u) / weight                                  # (n, c)
+                new_keys = torch.log(u) / weight                                    # (n, c)
 
-                # Top-k merge of the heap and the new candidates per composite.
-                cand_keys = torch.cat([heap_keys[cs:ce].T, new_keys], dim=0)     # (k+n, c)
+                cand_keys = torch.cat([heap_keys[cs:ce].T, new_keys], dim=0)        # (k+n, c)
                 top_keys, top_idx = cand_keys.topk(k, dim=0)
-
                 cand_feats = torch.cat(
-                    [heap_feats[cs:ce].permute(1, 0, 2), feats], dim=0
-                )                                                                # (k+n, c, 3)
+                    [heap_feats[cs:ce].permute(1, 0, 2), feats], dim=0)
                 cand_intensity = torch.cat([heap_intensity[cs:ce].T, intensity], dim=0)
-                new_seq = s_idx[:, None].expand(n, ce - cs)
-                new_pos = p_idx[:, None].expand(n, ce - cs)
-                cand_seq = torch.cat([heap_seq[cs:ce].T, new_seq], dim=0)
-                cand_pos = torch.cat([heap_pos[cs:ce].T, new_pos], dim=0)
+                ns = s_idx[:, None].expand(n, ce - cs)
+                np_ = p_idx[:, None].expand(n, ce - cs)
+                cand_seq = torch.cat([heap_seq[cs:ce].T, ns], dim=0)
+                cand_pos = torch.cat([heap_pos[cs:ce].T, np_], dim=0)
 
                 heap_keys[cs:ce] = top_keys.T
                 heap_feats[cs:ce] = cand_feats.gather(
-                    0, top_idx.unsqueeze(-1).expand(k, ce - cs, 3)
-                ).permute(1, 0, 2)
+                    0, top_idx.unsqueeze(-1).expand(k, ce - cs, 3)).permute(1, 0, 2)
                 heap_intensity[cs:ce] = cand_intensity.gather(0, top_idx).T
                 heap_seq[cs:ce] = cand_seq.gather(0, top_idx).T
                 heap_pos[cs:ce] = cand_pos.gather(0, top_idx).T
 
+        # Process the first batch (already pulled for warm-up) + remaining.
+        step(x0,
+             first_s.to(device, non_blocking=True).int(),
+             first_p.to(device, non_blocking=True).int())
+        for _, (acts, s_idx, p_idx) in tqdm(zip(range(steps - 1), cache_iter),
+                                            total=steps - 1, desc="reservoir"):
+            step(acts.to(device, non_blocking=True).float(),
+                 s_idx.to(device, non_blocking=True).int(),
+                 p_idx.to(device, non_blocking=True).int())
+
+        # Neighbours via top-K Frobenius cosine.
+        # ⟨B_i, B_j⟩_F = Σ_a Σ_b Λ_i[a] Λ_j[b] (u_i[a]ᵀ u_j[b])², chunked to bound peak.
+        norms = Ltop.square().sum(dim=-1).sqrt().clamp_min(1e-12)
+        sim = torch.empty(m, m, device=device)
+        for i in range(0, m, chunk):
+            ie = min(i + chunk, m)
+            for j in range(i, m, chunk):
+                je = min(j + chunk, m)
+                M = einsum(Utop[i:ie], Utop[j:je], "i d a, j d b -> i j a b")
+                block = einsum(Ltop[i:ie], M.square(), Ltop[j:je],
+                               "i a, i j a b, j b -> i j")
+                sim[i:ie, j:je] = block
+                if i != j:
+                    sim[j:je, i:ie] = block.T
+                del M, block
+        sim /= (norms[:, None] * norms[None, :])
+        sim.fill_diagonal_(-2.0)
+        nbr_cos, nbr_idx = sim.topk(neighbours_top, dim=-1)
+        del sim, norms
+
         self.eigvals = eigvals.cpu()
-        self.bases = bases
         self.feats = heap_feats.cpu()
         self.intensity = heap_intensity.cpu()
         self.seq_idx = heap_seq.cpu()
@@ -149,13 +195,12 @@ class Manifold:
         self.h_abs_sum = h_abs_sum.cpu()
         self.h_sq_sum = h_sq_sum.cpu()
         self.n_tokens = n_tokens
-        self.forms = forms
+        self.nbr_idx = nbr_idx.cpu()
+        self.nbr_cos = nbr_cos.cpu()
 
     def dump(self, directory, sequences, composite_ids, *, hover_context=4):
-        """Per composite, write feather + JSON. Build the global active vocab as a side effect.
-
-        Returns the set of token ids appearing in any sampled context window — caller
-        uses it to write `vocab.json`.
+        """Per composite, write feather + JSON. Returns the set of token ids that
+        appear in any sampled context window — caller writes them into vocab.json.
         """
         directory = pathlib.Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
@@ -182,7 +227,7 @@ class Manifold:
 
             ctx_pos = (pos[:, None] + offsets[None, :]).clamp(0, seq_len - 1)
             ctx_seq = seq_idx[:, None].expand(-1, stride)
-            ctx_ids = sequences[ctx_seq, ctx_pos]                                # (k, stride)
+            ctx_ids = sequences[ctx_seq, ctx_pos]
             active_ids.update(ctx_ids.flatten().tolist())
 
             pl.DataFrame({
@@ -209,16 +254,10 @@ class Manifold:
                 "origin": origin,
                 "intensity_min": float(i_min),
                 "intensity_max": float(i_max),
+                "neighbours_top20": [
+                    [int(composite_ids[j]), float(c)]
+                    for j, c in zip(self.nbr_idx[idx].tolist(), self.nbr_cos[idx].tolist())
+                ],
             }, indent=2))
 
         return active_ids
-
-    def neighbours(self, top=20):
-        """Per-composite top-`top` Frobenius-cosine neighbours over `self.forms`."""
-        flat = self.forms.flatten(1)
-        sim = flat @ flat.T
-        norms = flat.norm(dim=-1).clamp_min(1e-12)
-        sim = sim / (norms[:, None] * norms[None, :])
-        sim.fill_diagonal_(-2.0)
-        cos, idx = sim.topk(top, dim=-1)
-        return idx.cpu(), cos.cpu()
