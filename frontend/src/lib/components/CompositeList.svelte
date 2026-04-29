@@ -2,7 +2,9 @@
   import { base } from "$app/paths";
   import { padId } from "$lib/data.js";
 
-  let { title, items, descriptionOnly = false } = $props();
+  // Unified row shape: { id, label?, value }. Same component for curated picks
+  // (value = "?") and for nearest-by-similarity (value = cosine).
+  let { title, items } = $props();
 </script>
 
 <aside class="flex flex-col overflow-hidden min-h-0">
@@ -17,17 +19,15 @@
         <a
           href="{base}/composite/{padId(c.id)}"
           class="group flex items-center gap-3 pl-4 pr-3 py-2.5 hover:bg-base-200 transition-colors duration-100">
-          <span class="text-[11px] font-mono tabular-nums text-base-content/25 w-6 text-right shrink-0 group-hover:text-primary transition-colors">
+          <span class="text-[11px] font-mono tabular-nums text-base-content/25 w-5 text-right shrink-0 group-hover:text-primary transition-colors">
             {i + 1}
           </span>
-          {#if descriptionOnly}
-            <span class="flex-1 text-sm leading-snug text-base-content/80 group-hover:text-base-content min-w-0">
-              {c.label}
-            </span>
-          {:else}
-            <span class="text-sm font-mono text-base-content/90">{padId(c.id)}</span>
-            <span class="ml-auto text-xs text-base-content/45 tabular-nums">{c.label}</span>
-          {/if}
+          <span class="text-xs font-mono tabular-nums text-base-content/70 shrink-0">{padId(c.id)}</span>
+          <span class="flex-1 text-sm leading-snug min-w-0 truncate
+                       {c.label ? 'text-base-content/80 group-hover:text-base-content' : 'text-base-content/30 italic'}">
+            {c.label ?? "[placeholder]"}
+          </span>
+          <span class="text-xs font-mono tabular-nums text-base-content/45 shrink-0">{c.value}</span>
           <svg
             class="w-3.5 h-3.5 shrink-0 text-base-content/0 group-hover:text-base-content/35 transition-colors"
             xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"

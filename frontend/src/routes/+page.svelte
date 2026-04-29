@@ -21,9 +21,11 @@
     return c;
   }));
 
-  let sidebar = $derived(curated ?? [...index.ids]
-    .sort((a, b) => index.density[a] - index.density[b]).slice(0, 50)
-    .map((id) => ({ id, label: index.density[id].toFixed(3) })));
+  let sidebar = $derived(curated
+    ? curated.map((p) => ({ id: p.id, label: p.label, value: "?" }))
+    : [...index.ids]
+        .sort((a, b) => index.density[a] - index.density[b]).slice(0, 50)
+        .map((id) => ({ id, label: null, value: index.density[id].toFixed(3) })));
 
   const labels = { scatter: { x: "density", y: "rank" }, umap: { x: "UMAP-1", y: "UMAP-2" } };
 </script>
@@ -33,8 +35,7 @@
 <div class="grid grid-cols-[22rem_1fr] grid-rows-1 h-full divide-x divide-base-200">
   <CompositeList
     title={`${curated ? "curated" : "lowest density"} · top ${sidebar.length}`}
-    items={sidebar}
-    descriptionOnly={!!curated} />
+    items={sidebar} />
 
   <section class="flex flex-col gap-4 p-6 min-h-0">
     <div role="tablist" class="tabs tabs-box self-center">
