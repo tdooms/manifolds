@@ -33,8 +33,8 @@ import torch
 from einops import einsum
 from loguru import logger
 from safetensors.torch import load_model
-from transformers import AutoTokenizer
 from tqdm import tqdm
+from transformers import AutoTokenizer
 from umap import UMAP
 
 from analysis.manifold import Manifold, topk_eigh
@@ -45,12 +45,12 @@ from autoencoders.utils import Cache
 # Hardcoded so this CLI works without Hydra. Match cli/conf/train.yaml defaults.
 BATCH_SIZE_SEQS = 32
 SEQUENCE_LENGTH = 256
-STEPS = 256                                                                     # cache batches streamed → ~2M tokens at our defaults
-TOPK = 64
-TOP_PER_COMPOSITE = 5                                                           # contexts shown to Claude per composite
-N_PICKS = 20                                                                    # top picks for the sidebar in --picks-only
-BATCH_OF_COMPOSITES = 80                                                        # composites per Claude call in --describe
-DESCRIBE_PARALLEL = 8                                                           # concurrent Claude calls
+STEPS = 256                       # cache batches streamed (~2M tokens at our defaults)
+TOPK = 64                         # rank ≤ 2·nnz_per ≪ TOPK at our sparsity → exact
+TOP_PER_COMPOSITE = 5             # contexts shown to Claude per composite
+N_PICKS = 20                      # sidebar picks in --picks-only
+BATCH_OF_COMPOSITES = 80          # composites per Claude call in --describe
+DESCRIBE_PARALLEL = 8             # concurrent Claude calls
 
 # Map base dir → HF model id. Add models here as needed.
 MODEL_NAMES = {
@@ -71,22 +71,34 @@ def load_ae_from_path(path: pathlib.Path) -> Autoencoder:
 
 
 def split_weights_path(weights: pathlib.Path) -> tuple[str, str]:
-    """`_weights/qwen3.5-0.8b/production/mixed-v2-...` → (`qwen3.5-0.8b`, `production/mixed-v2-...`)."""
+    """`_weights/qwen3.5-0.8b/production/mixed-v2-...` → (`qwen3.5-0.8b`, `production/mixed-v2-...`).
+
+    First segment under WEIGHTS is the base; everything after is the AE name.
+    """
     rel = weights.resolve().relative_to(WEIGHTS.resolve())
     return rel.parts[0], "/".join(rel.parts[1:])
+
+
+SIGN_BLURB = """\
+Each line is prefixed `+` or `−` indicating the sign of the firing. For
+composites whose positive and negative tails describe distinct categories,
+the label may capture the contrast (e.g. `code vs prose`, `past vs present`).
+For one-sided composites all rows carry the same sign — equally informative;
+ignore the prefix in that case."""
 
 
 PROMPT_PICKS = """\
 You are looking at top-activating token contexts from {n} candidate composites
 of a sparse bilinear autoencoder trained on a language model. Each composite
 fires when its bilinear form is large on the residual stream; the lines below
-are the 5 highest-intensity sampled contexts (±4 tokens, central token is the
-firing site).
+are the 5 highest-intensity sampled contexts (±4 tokens around the firing site).
+
+{sign_blurb}
 
 Pick the **{picked}** composites with the clearest, most nameable pattern.
 
 Be **literal and conservative**. The label must reflect what is *actually
-visible* in those 5 contexts, not what they could plausibly relate to:
+visible* in the contexts, not what they could plausibly relate to:
 
   - If the contexts share only a single literal token, the label IS that
     token — don't promote a recurring word to a broader topic.
@@ -108,7 +120,9 @@ PROMPT_LABEL = """\
 You are looking at top-activating token contexts from {n} composites of a
 sparse bilinear autoencoder. Each composite fires when its bilinear form is
 large on the residual stream; the 5 lines per composite are the highest-
-intensity sampled contexts (±4 tokens around the firing site).
+magnitude sampled contexts (±4 tokens around the firing site).
+
+{sign_blurb}
 
 Label every composite below with a short 2–4 word description of its pattern.
 
@@ -127,15 +141,20 @@ Composites:
 
 def context_rows(out: pathlib.Path, vocab: dict, composite_ids: list[int],
                  top: int = TOP_PER_COMPOSITE) -> dict[int, str]:
-    """For each composite, format `[id N]\\n  "<context>"\\n  ...` with top-N contexts
-    by |h| (largest firing magnitude regardless of sign)."""
+    """For each composite, top-N contexts by |h|, each prefixed with the sign
+    of h (+ / −). Mixed-sign composites surface both directions naturally; for
+    one-sided composites all rows carry the same sign — equally informative."""
     rows = {}
     for cid in tqdm(composite_ids, desc="contexts"):
         df = pl.read_ipc(out / f"composite_{cid:05d}.feather")
         order = (df["h"].abs() * -1).arg_sort()[:top].to_list()
+        h = df["h"].to_list()
         context = df["context"].to_list()
-        ctxs = ["".join(vocab[str(c)] for c in context[i]) for i in order]
-        rows[cid] = f"[id {cid}]\n  " + "\n  ".join(json.dumps(c) for c in ctxs)
+        lines = [
+            f"{'+' if h[i] >= 0 else '−'} {json.dumps(''.join(vocab[str(c)] for c in context[i]))}"
+            for i in order
+        ]
+        rows[cid] = f"[id {cid}]\n  " + "\n  ".join(lines)
     return rows
 
 
@@ -157,7 +176,7 @@ def curate_picks(out: pathlib.Path, importance: dict[int, float], vocab: dict) -
     """Top-300 by importance → 20 picks via one Claude call. Cheap path."""
     candidates = sorted(importance, key=importance.get, reverse=True)[:300]
     rows = context_rows(out, vocab, candidates)
-    prompt = PROMPT_PICKS.format(n=len(candidates), picked=N_PICKS,
+    prompt = PROMPT_PICKS.format(n=len(candidates), picked=N_PICKS, sign_blurb=SIGN_BLURB,
                                  rows="\n\n".join(rows[c] for c in candidates))
     logger.info(f"prompt {len(prompt)//1024} KB · {len(candidates)} candidates → claude sonnet")
     text = claude_call(prompt)
@@ -175,7 +194,8 @@ def curate_describe(out: pathlib.Path, alive: list[int], vocab: dict, importance
     logger.info(f"describing {len(alive)} composites in {len(batches)} batches × {DESCRIBE_PARALLEL} parallel")
 
     def label_batch(batch: list[int]) -> dict[int, str]:
-        prompt = PROMPT_LABEL.format(n=len(batch), rows="\n\n".join(rows[c] for c in batch))
+        prompt = PROMPT_LABEL.format(n=len(batch), sign_blurb=SIGN_BLURB,
+                                     rows="\n\n".join(rows[c] for c in batch))
         text = claude_call(prompt)
         labels = parse_json_blob(text)["labels"]
         return {int(k): v for k, v in labels.items() if v}
@@ -252,10 +272,10 @@ def main() -> None:
                 forms[j] = 0.5 * (sym + sym.T)
             return forms
 
-    eigvals, Utop, Ltop = topk_eigh(ChunkedForms(), TOPK, chunk=128)
+    eigvals, u_top, l_top = topk_eigh(ChunkedForms(), TOPK, chunk=128)
     logger.info(f"eigh + top-{TOPK} done   cum {time.time()-t0:.1f}s")
 
-    m_obj = Manifold(ae, cache, Utop, Ltop, eigvals, steps=STEPS, k=2**13)
+    m_obj = Manifold(ae, cache, u_top, l_top, eigvals, steps=STEPS, k=2**13)
     logger.info(f"streamed cache, k={m_obj.feats.shape[1]} × {m}   cum {time.time()-t0:.1f}s")
 
     out = MANIFOLDS / base / name

@@ -127,29 +127,22 @@ for L in 0 2 4 6 8 10 12 14 16 20 22; do uv run extract layer=$L; done
 
 Each cache holds `1024 × 32 × 256 ≈ 8 M` tokens — exactly enough for one 1024-step training run. Layer 18 already exists at `_activations/qwen3.5-0.8b-l18-mlp/`.
 
-#### Step 2 — layer sweep (3 kinds × 12 layers = 36 runs, ~9 hr; `promote=true` auto-archives each)
+#### Step 2 — layer sweep (3 kinds × 12 layers = 36 runs; `promote=true` auto-archives each)
+
+The `activations=` path varies per layer, so the outer loop is bash and the inner sweep is hydra `--multirun` on `kind`:
 
 ```bash
-# Mixed (with the closed-form decorrelation penalty enabled by yaml default)
-uv run train --multirun \
-  layer=0,2,4,6,8,10,12,14,16,18,20,22 \
-  autoencoder.kind=mixed autoencoder.expansion=16 autoencoder.bottleneck=8 \
-  autoencoder.hoyer=0.3 'autoencoder.tags=[lsweep]' project=bae promote=true
-
-# Vanilla (no D bottleneck)
-uv run train --multirun \
-  layer=0,2,4,6,8,10,12,14,16,18,20,22 \
-  autoencoder.kind=vanilla autoencoder.expansion=16 \
-  autoencoder.hoyer=0.3 'autoencoder.tags=[lsweep]' project=bae promote=true
-
-# Top-K SAE baseline (k=64, no Hoyer in loss)
-uv run train --multirun \
-  layer=0,2,4,6,8,10,12,14,16,18,20,22 \
-  autoencoder.kind=topk autoencoder.expansion=16 autoencoder.k=64 \
-  'autoencoder.tags=[lsweep]' project=bae promote=true
+for L in 0 2 4 6 8 10 12 14 16 18 20 22; do
+  PAD=$(printf "%02d" $L)
+  uv run train --multirun \
+    layer=$L activations=_activations/qwen3.5-0.8b-l${PAD}-mlp \
+    autoencoder.kind=mixed,vanilla,topk \
+    autoencoder.expansion=16 autoencoder.bottleneck=8 autoencoder.hoyer=0.3 autoencoder.k=64 \
+    'autoencoder.tags=[lsweep]' project=bae promote=true
+done
 ```
 
-Resolves cache automatically via `_activations/qwen3.5-0.8b-l<NN>-mlp` (set in train flow); each saves to `<kind>-v2-l<NN>-...-lsweep` and is mirrored under `_weights/qwen3.5-0.8b/production/`.
+`vanilla` and `topk` ignore the params they don't need (`bottleneck` / `k` / `hoyer` respectively); each kind saves to `<kind>-v2-l<NN>-...-lsweep` and mirrors to `_weights/qwen3.5-0.8b/production/`.
 
 #### Step 3 — hoyer sweep at layer 18 (2 kinds × 11 hoyers = 22 runs, ~5.5 hr; auto-promoted)
 
