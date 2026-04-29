@@ -75,7 +75,7 @@ class Manifold:
         seq_idx     (m, k)            provenance for context lookup
         pos         (m, k)            provenance for context lookup
         hist_counts (m, hist_bins)    histogram of signed h across the full stream
-        hist_edges  (hist_bins+1,)
+        hist_edges  (m, hist_bins+1)  per-composite, since h scales vary widely
         h_abs_sum   (m,)              Σ |h| per composite — exact Hoyer numerator
         h_sq_sum    (m,)              Σ h² per composite — exact Hoyer denominator²
         n_tokens    int
@@ -84,40 +84,58 @@ class Manifold:
     """
 
     def __init__(self, autoencoder, cache, Utop, Ltop, eigvals,
-                 *, k=8000, chunk=256, steps=64, neighbours_top=20,
-                 hist_bins=64, hist_range=(-50.0, 50.0)):
+                 *, k=8000, chunk=256, steps=64, neighbours_top=20, hist_bins=64):
         device = next(autoencoder.parameters()).device
         Utop = Utop.to(device).float()
         Ltop = Ltop.to(device).float()
         m, d, K = Utop.shape
 
-        # First-batch warm-up: per-composite mean of |proj[:3]|. A single batch
-        # is plenty; the legacy 64-step pre-pass was wasted I/O.
-        cache_iter = iter(cache)
-        first_acts, first_s, first_p = next(cache_iter)
-        x0 = first_acts.to(device, non_blocking=True).float()
+        # Pass 1 — range scan. Per-composite (h_min, h_max) for histogram edges
+        # and mean(‖feats‖) for A-ES weight. Avoids the histogram-clipping piles
+        # that a global hardcoded range produces; activation scales vary widely
+        # between composites (some peak at 1, others at 100s).
+        h_min = torch.full((m,), float("inf"), device=device)
+        h_max = torch.full((m,), float("-inf"), device=device)
         mean_norm = torch.zeros(m, device=device)
-        for cs in range(0, m, chunk):
-            ce = min(cs + chunk, m)
-            proj0 = einsum(x0, Utop[cs:ce, :, :3], "n a, m a k -> n m k")
-            mean_norm[cs:ce] = proj0.norm(dim=-1).mean(dim=0)
-        mean_norm.clamp_min_(1e-8)
+        n_seen = 0
+        for _, (acts, _, _) in tqdm(zip(range(steps), iter(cache)),
+                                    total=steps, desc="range scan"):
+            x = acts.to(device, non_blocking=True).float()
+            n_seen += x.shape[0]
+            for cs in range(0, m, chunk):
+                ce = min(cs + chunk, m)
+                proj = einsum(x, Utop[cs:ce], "n a, m a k -> n m k")
+                h = einsum(proj, Ltop[cs:ce], proj, "n m k, m k, n m k -> n m")
+                h_min[cs:ce] = torch.minimum(h_min[cs:ce], h.amin(0))
+                h_max[cs:ce] = torch.maximum(h_max[cs:ce], h.amax(0))
+                mean_norm[cs:ce] += proj[:, :, :3].norm(dim=-1).sum(0)
+        mean_norm = (mean_norm / n_seen).clamp_min(1e-8)
 
-        # GPU-resident reservoir, log-space A-ES key u^(1/w) ≡ log(u)/w.
+        # Tiny pad so amax falls strictly inside the last bin (prevents
+        # ``bucketize`` from spilling the maximum into an out-of-range bin).
+        h_pad = (h_max - h_min).clamp_min(1e-6) * 0.001
+        hist_lo = h_min - h_pad
+        hist_hi = h_max + h_pad
+        edges = torch.linspace(0, 1, hist_bins + 1, device=device).unsqueeze(0)
+        edges = hist_lo.unsqueeze(1) + edges * (hist_hi - hist_lo).unsqueeze(1)   # (m, B+1)
+        bin_step = (hist_hi - hist_lo) / hist_bins                                # (m,)
+
+        # Pass 2 — reservoir + accumulators + binning.
         heap_keys = torch.full((m, k), float("-inf"), device=device)
         heap_feats = torch.zeros((m, k, 3), device=device)
         heap_intensity = torch.zeros((m, k), device=device)
         heap_seq = torch.zeros((m, k), dtype=torch.int32, device=device)
         heap_pos = torch.zeros((m, k), dtype=torch.int32, device=device)
-
-        edges = torch.linspace(hist_range[0], hist_range[1], hist_bins + 1, device=device)
         h_counts = torch.zeros(m, hist_bins, device=device, dtype=torch.int64)
         h_abs_sum = torch.zeros(m, device=device)
         h_sq_sum = torch.zeros(m, device=device)
         n_tokens = 0
 
-        def step(x, s_idx, p_idx):
-            nonlocal n_tokens
+        for _, (acts, s_idx, p_idx) in tqdm(zip(range(steps), iter(cache)),
+                                            total=steps, desc="reservoir"):
+            x = acts.to(device, non_blocking=True).float()
+            s_idx = s_idx.to(device, non_blocking=True).int()
+            p_idx = p_idx.to(device, non_blocking=True).int()
             n = x.shape[0]
             n_tokens += n
             for cs in range(0, m, chunk):
@@ -128,7 +146,7 @@ class Manifold:
                 intensity = einsum(proj, L.abs(), proj, "n m k, m k, n m k -> n m")
                 feats = proj[:, :, :3]                                              # top-3 by |λ|
 
-                bin_idx = (torch.bucketize(h, edges) - 1).clamp(0, hist_bins - 1).T.contiguous()
+                bin_idx = ((h - hist_lo[cs:ce]) / bin_step[cs:ce]).long().clamp(0, hist_bins - 1).T.contiguous()
                 h_counts[cs:ce].scatter_add_(
                     1, bin_idx, torch.ones_like(bin_idx, dtype=torch.int64))
                 h_abs_sum[cs:ce] += h.abs().sum(0)
@@ -154,16 +172,6 @@ class Manifold:
                 heap_intensity[cs:ce] = cand_intensity.gather(0, top_idx).T
                 heap_seq[cs:ce] = cand_seq.gather(0, top_idx).T
                 heap_pos[cs:ce] = cand_pos.gather(0, top_idx).T
-
-        # Process the first batch (already pulled for warm-up) + remaining.
-        step(x0,
-             first_s.to(device, non_blocking=True).int(),
-             first_p.to(device, non_blocking=True).int())
-        for _, (acts, s_idx, p_idx) in tqdm(zip(range(steps - 1), cache_iter),
-                                            total=steps - 1, desc="reservoir"):
-            step(acts.to(device, non_blocking=True).float(),
-                 s_idx.to(device, non_blocking=True).int(),
-                 p_idx.to(device, non_blocking=True).int())
 
         # Neighbours via top-K Frobenius cosine.
         # ⟨B_i, B_j⟩_F = Σ_a Σ_b Λ_i[a] Λ_j[b] (u_i[a]ᵀ u_j[b])², chunked to bound peak.
@@ -191,7 +199,7 @@ class Manifold:
         self.seq_idx = heap_seq.cpu()
         self.pos = heap_pos.cpu()
         self.hist_counts = h_counts.cpu()
-        self.hist_edges = edges.cpu()
+        self.hist_edges = edges.cpu()                                              # (m, B+1)
         self.h_abs_sum = h_abs_sum.cpu()
         self.h_sq_sum = h_sq_sum.cpu()
         self.n_tokens = n_tokens
@@ -249,7 +257,7 @@ class Manifold:
                 "eigvals_top": eigvals_top.tolist(),
                 "histogram": {
                     "counts": self.hist_counts[idx].tolist(),
-                    "edges": self.hist_edges.tolist(),
+                    "edges": self.hist_edges[idx].tolist(),
                 },
                 "origin": origin,
                 "intensity_min": float(i_min),

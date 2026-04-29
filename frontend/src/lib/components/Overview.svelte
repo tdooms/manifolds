@@ -22,6 +22,9 @@
       value: [c.x, c.y, c.nnz, c.id, c.density, c.eff_rank],
       name: String(c.id),
     }));
+    // ECharts visualMap defaults max=200 when not set; bind to actual nnz range.
+    let nnzMin = Infinity, nnzMax = -Infinity;
+    for (const c of composites) { if (c.nnz < nnzMin) nnzMin = c.nnz; if (c.nnz > nnzMax) nnzMax = c.nnz; }
     chart.set({
       backgroundColor: "transparent",
       animationDuration: 350,
@@ -57,6 +60,7 @@
       },
       visualMap: {
         type: "continuous", dimension: 2,
+        min: nnzMin, max: nnzMax,
         right: 24, top: "center", calculable: true, orient: "vertical",
         textStyle: { fontSize: 11, color: t.muted },
         text: ["nnz", ""],

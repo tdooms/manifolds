@@ -19,8 +19,10 @@
     return c;
   }));
 
+  // Top-50 most selective. The full list is too long to skim and the scatter
+  // already lets you click any dot — sidebar is for "where do I start?".
   let sorted = $derived(index.ids.map((id) => ({ id, density: index.density[id] }))
-    .sort((a, b) => a.density - b.density));
+    .sort((a, b) => a.density - b.density).slice(0, 50));
 
   const labels = {
     scatter: { x: "density", y: "effective rank" },
@@ -67,7 +69,7 @@
     </div>
 
     <div class="flex flex-col gap-2 flex-1 min-h-0">
-      <h2 class="text-[11px] uppercase tracking-wider text-base-content/40">composites · {sorted.length}</h2>
+      <h2 class="text-[11px] uppercase tracking-wider text-base-content/40">most selective · top {sorted.length}</h2>
       <ul class="flex flex-col gap-0.5 font-mono text-sm overflow-y-auto flex-1 min-h-0">
         {#each sorted as c}
           <li class="[content-visibility:auto] [contain-intrinsic-size:auto_28px]">

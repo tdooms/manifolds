@@ -6,7 +6,6 @@
 
   let { data, children } = $props();
 
-  let activeId = $derived(parseInt(page.params.id, 10));
   let paddedId = $derived(page.params.id);
   let meta = $derived(page.data.meta);
   let neighbours = $derived(meta?.neighbours_top20 ?? []);
@@ -22,7 +21,7 @@
     </div>
     <div class="flex flex-col gap-2 flex-1 min-h-0">
       <h2 class="text-[11px] uppercase tracking-wider text-base-content/40">
-        nearest 20 · Frobenius cosine
+        nearest 20 · similarity
       </h2>
       <ul class="flex flex-col gap-0.5 font-mono text-sm overflow-y-auto flex-1 min-h-0">
         {#each neighbours as [nid, cos]}

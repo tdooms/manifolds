@@ -238,7 +238,7 @@
       style="left: {tooltipPos.x}px; top: {tooltipPos.y}px;">
       {#each hover.tokens as t, i}<span
           class={i === hover.center
-            ? "text-primary font-semibold"
+            ? "bg-primary/15 text-primary font-semibold rounded-sm px-0.5"
             : "text-base-content/40"}>{t}</span>{/each}
     </div>
   {/if}

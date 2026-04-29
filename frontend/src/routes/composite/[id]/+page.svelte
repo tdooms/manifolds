@@ -27,10 +27,10 @@
 
 <section class="flex flex-col gap-3 flex-1 min-h-0">
   <h3 class="text-[11px] uppercase tracking-wider text-base-content/40">eigenvalue spectrum · top 32</h3>
-  <div class="flex-1 min-h-0 min-h-48"><Spectrum values={spectrum} /></div>
+  <div class="flex-1 min-h-48"><Spectrum values={spectrum} /></div>
 </section>
 
 <section class="flex flex-col gap-3 flex-1 min-h-0">
   <h3 class="text-[11px] uppercase tracking-wider text-base-content/40">firing distribution · signed h</h3>
-  <div class="flex-1 min-h-0 min-h-48"><Histogram counts={meta.histogram.counts} edges={meta.histogram.edges} /></div>
+  <div class="flex-1 min-h-48"><Histogram counts={meta.histogram.counts} edges={meta.histogram.edges} /></div>
 </section>
