@@ -8,7 +8,13 @@
   let meta = $derived(data.meta);
   let points = $derived(data.points);
 
-  let spectrum = $derived([...meta.eigvals_top].sort((a, b) => a - b));
+  // `meta.eigvals` is the full spectrum (d=1024) in eigh-ascending order;
+  // take top-32 by |λ| then sort ascending for symmetric display.
+  let spectrum = $derived.by(() => {
+    const ev = [...meta.eigvals];
+    ev.sort((a, b) => Math.abs(b) - Math.abs(a));
+    return ev.slice(0, 32).sort((a, b) => a - b);
+  });
 </script>
 
 <svelte:head><title>bae · composite {page.params.id}</title></svelte:head>
