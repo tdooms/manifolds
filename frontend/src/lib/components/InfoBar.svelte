@@ -29,14 +29,14 @@
     <span class="truncate">{NAME}</span>
     {#if stats}
       <span class="text-base-content/20">/</span>
-      <span class="text-sm text-base-content/85">{page.params.id}</span>
+      <span>{page.params.id}</span>
     {/if}
   </div>
 
   {#if stats}
-    <div class="ml-auto flex items-stretch gap-7 shrink-0">
+    <div class="ml-auto flex items-center gap-7 shrink-0">
       {#each stats as [label, value, tip]}
-        <div class="tooltip tooltip-bottom flex flex-col cursor-default" data-tip={tip}>
+        <div class="tooltip tooltip-bottom flex flex-col items-start cursor-default" data-tip={tip}>
           <span class="text-[10px] uppercase tracking-wider text-base-content/40 leading-none">{label}</span>
           <span class="text-sm font-mono tabular-nums text-base-content mt-1">{value}</span>
         </div>
