@@ -8,19 +8,17 @@
   let { title, items, descriptionOnly = false } = $props();
 </script>
 
-<aside class="flex flex-col gap-2 px-4 py-3 overflow-hidden min-h-0">
-  <h2 class="text-[11px] uppercase tracking-wider text-base-content/40">{title}</h2>
-  <ul class="flex flex-col gap-0.5 overflow-y-auto flex-1 min-h-0">
+<aside class="flex flex-col gap-3 px-3 py-4 overflow-hidden min-h-0">
+  <h2 class="text-[11px] uppercase tracking-wider text-base-content/40 px-2">{title}</h2>
+  <ul class="menu menu-sm w-full p-0 gap-0.5 overflow-y-auto flex-1 min-h-0 flex-nowrap">
     {#each items as c}
-      <li class="[content-visibility:auto] [contain-intrinsic-size:auto_28px]">
-        <a
-          href="{base}/composite/{padId(c.id)}"
-          class="block px-3 py-1.5 rounded-md hover:bg-base-200 transition-colors text-sm leading-snug">
+      <li class="[content-visibility:auto] [contain-intrinsic-size:auto_36px]">
+        <a href="{base}/composite/{padId(c.id)}" class="rounded-md leading-snug">
           {#if descriptionOnly}
-            {c.label}
+            <span class="grow truncate">{c.label}</span>
           {:else}
-            <span class="font-mono">{padId(c.id)}</span>
-            <span class="text-xs text-base-content/50 ml-3 tabular-nums">{c.label}</span>
+            <span class="font-mono text-base-content">{padId(c.id)}</span>
+            <span class="ml-auto text-xs text-base-content/50 tabular-nums">{c.label}</span>
           {/if}
         </a>
       </li>

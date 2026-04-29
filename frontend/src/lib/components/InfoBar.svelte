@@ -15,36 +15,61 @@
       importance: pct >= 100 ? `${pct.toFixed(0)}%` : pct >= 1 ? `${pct.toFixed(1)}%` : `${pct.toFixed(2)}%`,
     };
   });
+
+  const SEP = "›";
 </script>
 
-<header class="flex items-center gap-3 px-6 h-12 min-h-12 border-b border-base-200 text-sm">
-  <a href="{base}/" class="font-semibold tracking-tight"><span class="text-primary">b</span>ae</a>
-  <span class="text-base-content/30">·</span>
-  <span class="font-mono text-xs text-base-content/70">{BASE}</span>
-  <span class="text-base-content/30">·</span>
-  <span class="font-mono text-xs text-base-content/70 truncate max-w-[22rem]">{NAME}</span>
-  {#if stats}
-    <span class="text-base-content/30">·</span>
-    <span class="font-mono">{page.params.id}</span>
-  {/if}
+<header class="navbar bg-base-100 border-b border-base-200 px-6 min-h-14 h-14 gap-6">
+  <a href="{base}/" class="text-base font-semibold tracking-tight hover:opacity-80 transition-opacity">
+    <span class="text-primary">b</span>ae
+  </a>
 
-  <div class="ml-auto flex items-center gap-4">
+  <nav class="flex items-center gap-2 text-xs text-base-content/50">
+    <span class="font-mono">{BASE}</span>
+    <span class="text-base-content/30">{SEP}</span>
+    <span class="font-mono truncate max-w-[26rem]">{NAME}</span>
     {#if stats}
-      <div class="flex gap-4 text-xs text-base-content/70 tabular-nums">
-        <span>density <span class="text-base-content">{stats.density}</span></span>
-        <span>rank <span class="text-base-content">{stats.rank}</span></span>
-        <span>support <span class="text-base-content">{stats.support}</span></span>
-        <span>importance <span class="text-base-content">{stats.importance}</span></span>
-      </div>
+      <span class="text-base-content/30">{SEP}</span>
+      <span class="font-mono text-sm text-base-content/80">{page.params.id}</span>
     {/if}
+  </nav>
+
+  <div class="ml-auto flex items-center gap-3">
+    {#if stats}
+      <dl class="flex items-baseline gap-4 text-xs">
+        {#each Object.entries(stats) as [label, value]}
+          <div class="flex items-baseline gap-1.5">
+            <dt class="text-base-content/50">{label}</dt>
+            <dd class="font-mono tabular-nums text-base-content">{value}</dd>
+          </div>
+        {/each}
+      </dl>
+    {/if}
+
     <details class="dropdown dropdown-end">
-      <summary class="btn btn-ghost btn-xs btn-circle text-base-content/50">?</summary>
-      <div class="dropdown-content z-20 mt-2 w-80 p-4 bg-base-100 border border-base-200 rounded-lg shadow-lg text-xs leading-relaxed text-base-content/80">
-        <p><b>density</b> Hoyer of <code>h(x) = xᵀBx</code>; 0 = sparse, 1 = uniform.
-        <b>rank</b> <code>(Σ|λ|)² / Σλ²</code>.
-        <b>support</b> # encoder features in <code>down[k]</code>.
-        <b>importance</b> Wick self-Gram <code>tr(B)² + 2‖B‖²_F</code>; 100% = mean.</p>
-        <p class="mt-2 text-base-content/60">3D samples are reservoir-weighted by <code>(‖feats‖+ε)⁴</code> (A-ES) — points away from origin are over-represented.</p>
+      <summary class="btn btn-ghost btn-sm btn-circle text-base-content/40 hover:text-base-content">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/><path d="M12 17h.01"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>
+        </svg>
+      </summary>
+      <div class="dropdown-content z-20 mt-2 card card-compact w-96 bg-base-100 border border-base-200 shadow-xl">
+        <div class="card-body text-xs leading-relaxed">
+          <h4 class="card-title text-sm">what's measured?</h4>
+          <dl class="grid grid-cols-[5.5rem_1fr] gap-x-3 gap-y-2 text-base-content/70">
+            <dt class="font-semibold text-base-content">density</dt>
+            <dd>Hoyer of <code class="text-primary">h(x) = xᵀBx</code>. 0 = sparse, 1 = uniform.</dd>
+            <dt class="font-semibold text-base-content">rank</dt>
+            <dd>Effective rank, <code class="text-primary">(Σ|λ|)² / Σλ²</code>.</dd>
+            <dt class="font-semibold text-base-content">support</dt>
+            <dd>Encoder features composing <code class="text-primary">down[k]</code>.</dd>
+            <dt class="font-semibold text-base-content">importance</dt>
+            <dd>Wick self-Gram <code class="text-primary">tr(B)² + 2‖B‖²_F</code>; 100% = mean.</dd>
+          </dl>
+          <p class="text-base-content/50 pt-2 border-t border-base-200 mt-1">
+            3D samples are reservoir-weighted by <code class="text-primary">(‖feats‖+ε)⁴</code> (A-ES);
+            points far from the origin are over-represented vs. their natural frequency.
+          </p>
+        </div>
       </div>
     </details>
   </div>

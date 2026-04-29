@@ -37,11 +37,12 @@
     descriptionOnly={!!curated} />
 
   <section class="flex flex-col gap-4 p-6 min-h-0">
-    <div role="group" class="join self-start">
+    <div role="tablist" class="tabs tabs-box self-center">
       {#each ["scatter", "umap"] as v}
         <a
+          role="tab"
           href="{base}/{v === 'scatter' ? '' : `?view=${v}`}"
-          class="join-item btn btn-sm normal-case font-normal {view === v ? 'btn-primary' : 'btn-ghost border border-base-300'}">{v}</a>
+          class="tab text-base px-6 {view === v ? 'tab-active' : ''}">{v}</a>
       {/each}
     </div>
     <div class="flex-1 min-h-0">
