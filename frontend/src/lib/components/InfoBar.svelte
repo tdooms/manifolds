@@ -42,7 +42,7 @@
     </div>
     {#if stats}
       <span class="text-base-content/20">/</span>
-      <span class="tooltip tooltip-bottom cursor-help" data-tip="Composite ID">{page.params.id}</span>
+      <span class="tooltip tooltip-bottom cursor-help" data-tip="Composite">{page.params.id}</span>
     {/if}
   </div>
 

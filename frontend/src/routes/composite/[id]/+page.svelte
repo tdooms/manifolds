@@ -31,5 +31,5 @@
 
 <section class="flex flex-col gap-2 flex-1 min-h-0">
   <h3 class="text-[11px] uppercase tracking-wider text-base-content/40">top activations</h3>
-  <div class="flex-1 min-h-0 overflow-hidden"><TopActivations {points} top={20} /></div>
+  <div class="flex-1 min-h-0 overflow-hidden"><TopActivations {points} top={12} /></div>
 </section>
