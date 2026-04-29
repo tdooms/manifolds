@@ -29,6 +29,7 @@ export const theme = () => {
     baseContent,
     error: cssVar("error"),
     warning: cssVar("warning"),
+    softPink: "#fbcfe8",
     muted: toHex(`color-mix(in oklch, ${baseContent} 55%, white)`),
     faint: toHex(`color-mix(in oklch, ${baseContent} 35%, white)`),
   };

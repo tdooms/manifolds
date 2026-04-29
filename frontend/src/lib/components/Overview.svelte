@@ -19,20 +19,24 @@
   $effect(() => {
     if (!chart || !composites) return;
     const t = theme();
+    // Normalise importance so a uniform composite contributes 1.0 (`× uniform`
+    // in the tooltip). Backend ships values that sum to 1 across composites,
+    // so multiplying by m gives mean = 1.
+    const m = composites.length;
     const data = composites.map((c) => ({
-      value: [c.x, c.y, c.nnz, c.id, c.density, c.eff_rank, c.importance],
+      value: [c.x, c.y, c.nnz, c.id, c.density, c.eff_rank, c.importance * m],
       name: String(c.id),
     }));
     // ECharts visualMap doesn't auto-derive bounds (VisualMapModel.js: "we do
     // not support the feature 'auto min/max'") — compute extent and round to
     // nice numbers via ECharts' own `nice()` (the helper its axes use).
-    const nnz = composites.map((c) => c.nnz);
-    const nnzMin = echartsNumber.nice(Math.min(...nnz), true);
-    const nnzMax = echartsNumber.nice(Math.max(...nnz), false);
-    // Importance is heavy-tailed; map sqrt to point-radius pixels for a fair
-    // visual range. Smallest dot 4px, largest ~22px at the production AE.
-    const impMax = Math.max(...composites.map((c) => c.importance));
-    const symSize = (val) => 4 + 18 * Math.sqrt(val[6] / impMax);
+    const support = composites.map((c) => c.nnz);
+    const supMin = echartsNumber.nice(Math.min(...support), true);
+    const supMax = echartsNumber.nice(Math.max(...support), false);
+    // Importance is heavy-tailed: sqrt compresses the long tail; modest
+    // amplitude so dots stay readable rather than showy.
+    const impMax = Math.max(...data.map((d) => d.value[6]));
+    const symSize = (val) => 2 + 6 * Math.sqrt(val[6] / impMax);
     chart.set({
       backgroundColor: "transparent",
       animationDuration: 350,
@@ -42,12 +46,15 @@
         borderColor: t.base300,
         textStyle: { color: t.baseContent, fontSize: 12 },
         padding: [8, 12],
-        formatter: (p) =>
-          `<b>composite ${p.value[3]}</b><br>` +
-          `<span style="color:${t.muted}">density</span> ${p.value[4].toFixed(3)}<br>` +
-          `<span style="color:${t.muted}">eff. rank</span> ${p.value[5].toFixed(2)}<br>` +
-          `<span style="color:${t.muted}">nnz</span> ${p.value[2]}<br>` +
-          `<span style="color:${t.muted}">importance</span> ${p.value[6].toExponential(2)}`,
+        formatter: (p) => {
+          const imp = p.value[6];
+          const fmt = imp >= 1 ? imp.toFixed(2) : imp >= 0.01 ? imp.toFixed(3) : imp.toExponential(1);
+          return `<b>composite ${p.value[3]}</b><br>` +
+            `<span style="color:${t.muted}">density</span> ${p.value[4].toFixed(3)}<br>` +
+            `<span style="color:${t.muted}">rank</span> ${p.value[5].toFixed(2)}<br>` +
+            `<span style="color:${t.muted}">support</span> ${p.value[2]}<br>` +
+            `<span style="color:${t.muted}">importance</span> ${fmt}× uniform`;
+        },
       },
       xAxis: {
         type: "value", name: xLabel, nameLocation: "middle", nameGap: 36,
@@ -69,11 +76,11 @@
       },
       visualMap: {
         type: "continuous", dimension: 2,
-        min: nnzMin, max: nnzMax,
+        min: supMin, max: supMax,
         right: 24, top: "center", calculable: true, orient: "vertical",
         textStyle: { fontSize: 11, color: t.muted },
-        text: ["nnz", ""],
-        inRange: { color: [t.warning, t.primary] },
+        text: ["support", ""],
+        inRange: { color: [t.softPink, t.primary] },
       },
       series: [{
         type: "scatter",

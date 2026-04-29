@@ -41,6 +41,11 @@
 
   <section class="relative bg-base-100">
     <ManifoldScene {points} />
+    <p class="absolute bottom-3 left-3 max-w-[26rem] text-[11px] leading-relaxed text-base-content/40 pointer-events-none">
+      Reservoir-weighted by (‖feats‖+ε)⁴ (Efraimidis–Spirakis A-ES). Points away
+      from the origin are over-represented vs. their natural frequency, so the
+      cloud reads denser at the tails than uniform sampling would show.
+    </p>
   </section>
 
   <aside class="flex flex-col p-8 overflow-hidden gap-7 min-h-0">

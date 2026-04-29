@@ -6,6 +6,7 @@
 
   let { data } = $props();
   let index = $derived(data.index);
+  let curated = $derived(data.curated?.picks ?? null);
 
   // View lives in the URL (`?view=umap`) so back/forward + bookmarks just work.
   let view = $derived(page.url.searchParams.get("view") === "umap" ? "umap" : "scatter");
@@ -21,13 +22,17 @@
     return c;
   }));
 
-  // Top-50 most selective. The full list is too long to skim and the scatter
-  // already lets you click any dot — sidebar is for "where do I start?".
-  let sorted = $derived(index.ids.map((id) => ({ id, density: index.density[id] }))
-    .sort((a, b) => a.density - b.density).slice(0, 50));
+  // Sidebar prefers `curated.json` from `cli.curate` (Claude-picked, with
+  // labels). Fallback when the curate step hasn't run: the 50 most-concentrated
+  // composites by density — a no-extra-data starting point.
+  let sidebar = $derived(curated
+    ? curated.map((p) => ({ id: p.id, label: p.label }))
+    : index.ids.map((id) => ({ id, density: index.density[id] }))
+        .sort((a, b) => a.density - b.density).slice(0, 50)
+        .map((c) => ({ id: c.id, label: c.density.toFixed(3) })));
 
   const labels = {
-    scatter: { x: "density", y: "effective rank" },
+    scatter: { x: "density", y: "rank" },
     umap: { x: "UMAP-1", y: "UMAP-2" },
   };
 </script>
@@ -52,7 +57,8 @@
       <p class="text-sm text-base-content/60 max-w-2xl leading-relaxed">
         One dot per live composite. <span class="text-base-content/80">{labels[view].x}</span> on x,
         <span class="text-base-content/80">{labels[view].y}</span> on y,
-        <span class="text-base-content/80">nnz</span> as colour. Click to dive in.
+        <span class="text-base-content/80">support</span> as colour,
+        <span class="text-base-content/80">importance</span> as size. Click to inspect.
       </p>
     </header>
     <div class="flex-1 min-h-0">
@@ -69,15 +75,17 @@
     </div>
 
     <div class="flex flex-col gap-2 flex-1 min-h-0">
-      <h2 class="text-[11px] uppercase tracking-wider text-base-content/40">most selective · top {sorted.length}</h2>
+      <h2 class="text-[11px] uppercase tracking-wider text-base-content/40">
+        {curated ? "curated · " : "lowest density · top "}{sidebar.length}
+      </h2>
       <ul class="flex flex-col gap-0.5 font-mono text-sm overflow-y-auto flex-1 min-h-0">
-        {#each sorted as c}
+        {#each sidebar as c}
           <li class="[content-visibility:auto] [contain-intrinsic-size:auto_28px]">
             <a
               href="{base}/composite/{padId(c.id)}"
-              class="flex items-baseline justify-between px-3 py-1.5 rounded-md hover:bg-base-200 transition-colors">
+              class="flex items-baseline justify-between gap-3 px-3 py-1.5 rounded-md hover:bg-base-200 transition-colors">
               <span>{padId(c.id)}</span>
-              <span class="text-xs text-base-content/50 tabular-nums">{c.density.toFixed(3)}</span>
+              <span class="text-xs text-base-content/50 truncate">{c.label}</span>
             </a>
           </li>
         {/each}
