@@ -9,8 +9,14 @@
   let points = $derived(page.data.points);
   let curatedById = $derived(Object.fromEntries(
     (page.data.curated?.picks ?? []).map((p) => [p.id, p.label])));
+  // Subspace cosine is normally tight near zero (high-d, low-rank → near-orthogonal);
+  // sqrt at display lifts the bottom of the range. Monotonic, doesn't reorder.
   let neighbours = $derived((meta?.neighbours_top20 ?? [])
-    .map(([id, cos]) => ({ id, label: curatedById[id] ?? null, value: cos.toFixed(3) })));
+    .map(([id, cos]) => ({
+      id,
+      label: curatedById[id] ?? null,
+      value: (Math.sign(cos) * Math.sqrt(Math.abs(cos))).toFixed(3),
+    })));
 </script>
 
 <div class="grid grid-cols-[20rem_1fr_28rem] grid-rows-1 h-full divide-x divide-base-200">

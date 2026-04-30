@@ -173,25 +173,29 @@ class Manifold:
                 heap_seq[cs:ce] = cand_seq.gather(0, top_idx).T
                 heap_pos[cs:ce] = cand_pos.gather(0, top_idx).T
 
-        # Neighbours via top-K Frobenius cosine.
-        # ⟨B_i, B_j⟩_F = Σ_a Σ_b Λ_i[a] Λ_j[b] (u_i[a]ᵀ u_j[b])², chunked to bound peak.
-        norms = l_top.square().sum(dim=-1).sqrt().clamp_min(1e-12)
+        # Neighbours via rank-truncated Grassmann cosine — ‖U_iᵀU_j‖²_F over only
+        # the nonzero-eigval directions, normalised by √(rank_i · rank_j). Pure
+        # subspace overlap, eigvalue magnitudes don't enter; truncating to actual
+        # rank stops noise eigvecs (top-K is overprovisioned) from diluting the
+        # signal across pairs.
+        mask = (l_top.abs() > 1e-6).float()
+        ranks = mask.sum(dim=-1).clamp_min(1)
         sim = torch.empty(m, m, device=device)
         for i in range(0, m, chunk):
             ie = min(i + chunk, m)
             for j in range(i, m, chunk):
                 je = min(j + chunk, m)
                 overlap = einsum(u_top[i:ie], u_top[j:je], "i d a, j d b -> i j a b")
-                block = einsum(l_top[i:ie], overlap.square(), l_top[j:je],
+                block = einsum(mask[i:ie], overlap.square(), mask[j:je],
                                "i a, i j a b, j b -> i j")
                 sim[i:ie, j:je] = block
                 if i != j:
                     sim[j:je, i:ie] = block.T
                 del overlap, block
-        sim /= (norms[:, None] * norms[None, :])
+        sim /= (ranks[:, None] * ranks[None, :]).sqrt()
         sim.fill_diagonal_(-2.0)
         nbr_cos, nbr_idx = sim.topk(neighbours_top, dim=-1)
-        del sim, norms
+        del sim, mask, ranks
 
         self.eigvals = eigvals.cpu()
         self.feats = heap_feats.cpu()
