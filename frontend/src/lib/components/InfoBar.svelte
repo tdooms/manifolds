@@ -7,8 +7,8 @@
     const m = page.data?.meta, idx = page.data?.index;
     if (!m || !idx) return null;
     const id = m.composite_id;
-    const pct = idx.importance[id] * idx.ids.length * 100;
-    const fmtPct = pct >= 100 ? `${pct.toFixed(0)}%` : pct >= 1 ? `${pct.toFixed(1)}%` : `${pct.toFixed(2)}%`;
+    const x = idx.importance[id] * idx.ids.length;                   // 1.0 = average composite
+    const fmtX = x >= 10 ? x.toFixed(0) : x >= 1 ? x.toFixed(1) : x >= 0.01 ? x.toFixed(2) : x.toExponential(1);
     const sq = m.eigvals.map((v) => v * v).sort((a, b) => b - a);
     const total = sq.reduce((s, v) => s + v, 0);
     const captured = ((sq[0] + sq[1] + sq[2]) / total) * 100;
@@ -16,7 +16,7 @@
       ["density",    idx.density[id].toFixed(3),  "Hoyer of h(x) = xᵀBx · 0 = sparse, 1 = uniform"],
       ["rank",       idx.eff_rank[id].toFixed(2), "Effective rank · (Σ|λ|)² / Σλ²"],
       ["support",    String(idx.nnz[id]),          "# encoder features in down[k]"],
-      ["importance", fmtPct,                       "Wick self-Gram · 100% = mean composite"],
+      ["importance", `${fmtX}×`,                   "× the average composite's mass · 1× = mean, 5× = five times the typical"],
       ["captured",   `${captured.toFixed(0)}%`,    "Top-3 eigvecs' share of ‖B‖²_F · how faithful the 3D scatter is"],
     ];
   });

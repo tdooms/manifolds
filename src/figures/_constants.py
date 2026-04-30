@@ -21,6 +21,10 @@ FONT = {"family": "Inter", "size": 13, "weight": 500, "color": "#282828"}
 # the heatmaps want a quieter palette so the values do the work, not the colour.
 SEQUENTIAL = [(0.0, "#F5F7FA"), (0.5, "#5A9DA5"), (1.0, COLORS["combined"])]
 
+# Vanilla-blue gradient for similarity heatmaps — same hue family as the vanilla line
+# colour so similarity panels read together with the bar/pareto figures.
+SIMILARITY = [(0.0, "#F5F7FA"), (1.0, COLORS["vanilla"])]
+
 # Diverging — combined teal at 0, neutral at 0.5, mixed red at 1. For centred metrics.
 DIVERGING = [(0.0, COLORS["combined"]), (0.5, "#F5F1ED"), (1.0, COLORS["mixed"])]
 

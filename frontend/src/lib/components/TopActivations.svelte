@@ -34,14 +34,10 @@
     `color-mix(in srgb-linear, var(--color-${tone}) ${Math.round(intensity * 100)}%, var(--color-base-300))`;
 </script>
 
-<div class="flex flex-col gap-4 overflow-y-auto">
-  {#each [["Top positive", split.positive, "primary"], ["Top negative", split.negative, "error"]] as [label, rows, tone]}
+<div class="flex flex-col gap-3 overflow-y-auto">
+  {#each [[split.positive, "primary"], [split.negative, "error"]] as [rows, tone]}
     {#if rows.length}
       <section class="flex flex-col">
-        <h4 class="text-xs font-semibold uppercase tracking-wide mb-1.5">
-          <span class={tone === "primary" ? "text-primary" : "text-error"}>{label}</span>
-          <span class="text-base-content/45 font-normal text-[10px] ml-1">· top {rows.length}</span>
-        </h4>
         <ul class="flex flex-col font-mono text-xs">
           {#each rows as row}
             <li class="py-1 truncate hover:bg-base-200 rounded-sm flex items-baseline gap-2">

@@ -322,16 +322,24 @@ def main() -> None:
     (out / "vocab.json").write_text(json.dumps(vocab))
     logger.info(f"render done   m={m}, |vocab|={len(vocab)}   cum {time.time()-t0:.1f}s")
 
-    if args.describe or args.picks_only:
-        importance_dict = {cid: float(importance[i]) for i, cid in enumerate(composite_ids)}
-        vocab_str = {str(k): v for k, v in vocab.items()}
-        if args.describe:
-            curated = curate_describe(out, composite_ids, vocab_str, importance_dict)
-        else:
-            curated = curate_picks(out, importance_dict, vocab_str)
-        (out / "curated.json").write_text(json.dumps(curated, indent=2))
-        n_labels = len(curated.get("labels", {})) or len(curated["picks"])
-        logger.info(f"curated → {n_labels} labels, {len(curated['picks'])} picks   cum {time.time()-t0:.1f}s")
+    importance_dict = {cid: float(importance[i]) for i, cid in enumerate(composite_ids)}
+    vocab_str = {str(k): v for k, v in vocab.items()}
+    if args.describe:
+        curated = curate_describe(out, composite_ids, vocab_str, importance_dict)
+    elif args.picks_only:
+        curated = curate_picks(out, importance_dict, vocab_str)
+    else:
+        # No-Claude default: random picks from the top-100 by importance, so the
+        # frontend always has a populated `curated.json` and never branches on
+        # absence. Labels are null → frontend renders [placeholder].
+        import random
+        rng = random.Random(0)
+        top = sorted(importance_dict, key=importance_dict.get, reverse=True)[:100]
+        rng.shuffle(top)
+        curated = {"picks": [{"id": cid, "label": None} for cid in top[:N_PICKS]]}
+    (out / "curated.json").write_text(json.dumps(curated, indent=2))
+    n_labels = len(curated.get("labels", {})) or sum(1 for p in curated["picks"] if p.get("label"))
+    logger.info(f"curated → {n_labels} labels, {len(curated['picks'])} picks   cum {time.time()-t0:.1f}s")
 
     if args.repoint:
         repoint_data_js(name)

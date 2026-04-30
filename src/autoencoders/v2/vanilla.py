@@ -26,11 +26,13 @@ class Vanilla(Autoencoder, kind="vanilla", version=2):
         return Vanilla(Config(kind="vanilla", version=2, **kwargs))
 
     def network(self, mod="inp"):
+        """B_k = (l_k r_kᵀ + r_k l_kᵀ)/2 as a TN. Composite axis = feature axis (`h:{mod}`)
+        kept open as a hyperedge across both polarised legs."""
         from quimb.tensor import Tensor
         u = torch.stack([self.left.weight + self.right.weight, self.left.weight - self.right.weight], dim=0)
         return (
-            Tensor(u, inds=[f"s:{mod}", f"f:{mod}", "i:0"], tags=["U"])
-            & Tensor(u, inds=[f"s:{mod}", f"f:{mod}", "i:1"], tags=["U"])
+            Tensor(u, inds=[f"s:{mod}", f"h:{mod}", "i:0"], tags=["U"])
+            & Tensor(u, inds=[f"s:{mod}", f"h:{mod}", "i:1"], tags=["U"])
             & Tensor(torch.tensor([1, -1], **self._like()) / 4.0, inds=[f"s:{mod}"], tags=["S"])
         )
 

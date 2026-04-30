@@ -20,13 +20,13 @@
 <svelte:head><title>bae · composite {page.params.id}</title></svelte:head>
 
 <section class="flex flex-col gap-2">
-  <h3 class="text-[11px] uppercase tracking-wider text-base-content/40">eigenvalue spectrum · top 32</h3>
-  <div class="h-36"><Spectrum values={spectrum} /></div>
+  <h3 class="text-[11px] uppercase tracking-wider text-base-content/40">firing distribution</h3>
+  <div class="h-36"><Histogram counts={meta.histogram.counts} edges={meta.histogram.edges} /></div>
 </section>
 
 <section class="flex flex-col gap-2">
-  <h3 class="text-[11px] uppercase tracking-wider text-base-content/40">firing distribution</h3>
-  <div class="h-36"><Histogram counts={meta.histogram.counts} edges={meta.histogram.edges} /></div>
+  <h3 class="text-[11px] uppercase tracking-wider text-base-content/40">eigenvalue spectrum · top 32</h3>
+  <div class="h-36"><Spectrum values={spectrum} /></div>
 </section>
 
 <section class="flex flex-col gap-2 flex-1 min-h-0">

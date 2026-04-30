@@ -193,9 +193,14 @@ class Manifold:
                     sim[j:je, i:ie] = block.T
                 del overlap, block
         sim /= (ranks[:, None] * ranks[None, :]).sqrt()
-        sim.fill_diagonal_(-2.0)
-        nbr_cos, nbr_idx = sim.topk(neighbours_top, dim=-1)
-        del sim, mask, ranks
+        # Top by |similarity| — subspace overlap is symmetric in sign and
+        # anti-aligned features are still informative neighbours. Mask self
+        # in the abs view so it never wins the topk.
+        abs_sim = sim.abs()
+        abs_sim.fill_diagonal_(-1.0)
+        nbr_idx = abs_sim.topk(neighbours_top, dim=-1).indices
+        nbr_cos = sim.gather(1, nbr_idx)
+        del sim, abs_sim, mask, ranks
 
         self.eigvals = eigvals.cpu()
         self.feats = heap_feats.cpu()

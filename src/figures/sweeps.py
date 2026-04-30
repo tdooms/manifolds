@@ -1,27 +1,30 @@
-"""Figure 2 — layer + sparsity sweeps.
+"""Figure 2 — layer sweep + α-Pareto.
 
-Two stacked panels, both grouped bars for visual uniformity:
+Two side-by-side panels:
 
-* Top: reconstruction error per **layer**. Three bars per layer: ``mixed`` (production
-  bilinear AE), ``vanilla`` (no D bottleneck), and ``topk`` (k=64 SAE baseline). The
-  topk bar is internally stacked: the lower segment is the *raw* TopK MSE, the lighter
-  upper segment is the paper §D correction (``S ≈ 2s − s²/2``) bringing it into the
-  same product-space units as the bilinear AEs — so the visible bar height is the
-  fair comparison value while still showing the raw measurement.
+* Left: reconstruction error per **layer** (grouped bars). Three bars per layer:
+  ``mixed`` (production bilinear AE), ``vanilla`` (no D bottleneck), and ``topk`` (k=64
+  SAE baseline). The topk bar is internally stacked: lower segment is the *raw* TopK
+  MSE, the lighter upper segment is the paper §D correction (``S ≈ 2s − s²/2``)
+  bringing it into the same product-space units as the bilinear AEs.
 
-* Bottom: reconstruction error per **Hoyer α** at fixed layer 18. Two bars per α:
-  ``mixed`` and ``vanilla``. (TopK has no α; sparsity is fixed by ``k``.)
+* Right: **Pareto frontier** over Hoyer-α at layer 18 — reconstruction MSE vs.
+  activation Hoyer density. Each point is one (kind, α) checkpoint, lower-left is
+  better.
 
 Heights of unrun-yet variants come from a small mock so the layout locks in before
-GPU work. When the lsweep / hsweep checkpoints land, ``compute()`` picks them up
-automatically via the ``load_ae`` path.
+GPU work. When checkpoints land, ``compute()`` picks them up via ``load_ae``.
 """
 import plotly.graph_objects as go
 import polars as pl
+import torch
 from plotly.subplots import make_subplots
+from torch.backends import opt_einsum
 
 from figures._constants import COLORS, GRID, style
 from figures._eval import eval_mse, get_eval_batch, load_ae
+
+opt_einsum.strategy = "auto-hq"
 
 LAYERS = (0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22)
 HOYERS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
@@ -32,10 +35,6 @@ LAYER_MOCK = {
     "mixed":   (0.45, 0.38, 0.34, 0.32, 0.31, 0.30, 0.30, 0.31, 0.32, 0.34, 0.39, 0.48),
     "vanilla": (0.50, 0.43, 0.39, 0.37, 0.36, 0.35, 0.35, 0.36, 0.37, 0.39, 0.44, 0.55),
     "topk":    (0.30, 0.25, 0.22, 0.21, 0.20, 0.20, 0.20, 0.20, 0.21, 0.22, 0.25, 0.32),
-}
-HOYER_MOCK = {
-    "mixed":   (0.30, 0.31, 0.32, 0.33, 0.34, 0.36, 0.38, 0.40, 0.42, 0.45, 0.50),
-    "vanilla": (0.36, 0.37, 0.38, 0.39, 0.40, 0.41, 0.43, 0.45, 0.48, 0.51, 0.55),
 }
 
 GREY_RAW = "#7A7A7A"                                                        # raw TopK MSE
@@ -49,75 +48,98 @@ def _try_load(*, kind: str, layer: int = 18, hoyer: float = 0.3, tag: str = ""):
         return None
 
 
-def compute() -> dict:
-    acts = get_eval_batch()                                                 # only used for h-sweep (layer 18)
-    results = {"layer": {}, "alpha": {}}
+@torch.no_grad()
+def _eval_pareto(ae, acts) -> tuple[float, float]:
+    """One ``loss_fn`` call → (mse, mean per-composite Hoyer density)."""
+    _, m = ae.loss_fn(acts, torch.tensor(0.0).cuda())
+    return float(m["train/mse"]), float(m["train/hoyer"])
 
-    # Layer sweep — needs each layer's own activation cache to evaluate honestly.
-    # Until those are built, fall back to mock per (kind, layer).
+
+def compute() -> dict:
+    acts = get_eval_batch()                                                 # for the Pareto panel (layer 18)
+    layer_results = {}
+
     for kind in ("mixed", "vanilla", "topk"):
         col = []
         for i, layer in enumerate(LAYERS):
             ae = _try_load(kind=kind, layer=layer, tag="lsweep")
             if ae is not None:
-                acts_layer = get_eval_batch(layer=layer)                    # per-layer cache
+                acts_layer = get_eval_batch(layer=layer)
                 col.append(eval_mse(ae, acts_layer))
             else:
                 col.append(LAYER_MOCK[kind][i])
-        results["layer"][kind] = col
+        layer_results[kind] = col
 
-    # Hoyer sweep — all at layer 18, same fixed batch for every checkpoint.
+    pareto = {"mixed": [], "vanilla": []}
     for kind in ("mixed", "vanilla"):
-        col = []
-        for i, h in enumerate(HOYERS):
+        for h in HOYERS:
             ae = _try_load(kind=kind, hoyer=h, tag="hsweep")
-            if ae is not None:
-                col.append(eval_mse(ae, acts))
-            else:
-                col.append(HOYER_MOCK[kind][i])
-        results["alpha"][kind] = col
+            if ae is None:
+                continue
+            mse, hoyer_d = _eval_pareto(ae, acts)
+            pareto[kind].append({"alpha": h, "mse": mse, "hoyer": hoyer_d})
 
     return {
-        "layer": pl.DataFrame({"layer": LAYERS, **results["layer"]}),
-        "alpha": pl.DataFrame({"alpha": HOYERS, **results["alpha"]}),
+        "layer": pl.DataFrame({"layer": LAYERS, **layer_results}),
+        "pareto_mixed":   pl.DataFrame(pareto["mixed"]),
+        "pareto_vanilla": pl.DataFrame(pareto["vanilla"]),
     }
 
 
 def render(data: dict):
     layer_df = data["layer"].sort("layer").to_pandas()
-    alpha_df = data["alpha"].sort("alpha").to_pandas()
+    pareto_mixed = data["pareto_mixed"].sort("alpha").to_pandas()
+    pareto_vanilla = data["pareto_vanilla"].sort("alpha").to_pandas()
 
-    fig = make_subplots(
-        rows=2, cols=1, vertical_spacing=0.20,
-        subplot_titles=("<b>Reconstruction error vs. layer</b>",
-                        "<b>Reconstruction error vs. sparsity penalty α</b>"),
-    )
+    fig = make_subplots(rows=1, cols=2, horizontal_spacing=0.10,
+                        column_widths=[0.58, 0.42])
 
-    # Layer panel — three grouped bars, topk is internally stacked
+    # Layer bars — three grouped, topk internally stacked. Bar legend at top-left.
     fig.add_trace(go.Bar(name="mixed", x=layer_df["layer"], y=layer_df["mixed"],
-                         marker_color=COLORS["mixed"], offsetgroup="mixed"), row=1, col=1)
+                         marker_color=COLORS["mixed"], offsetgroup="mixed",
+                         legend="legend"), row=1, col=1)
     fig.add_trace(go.Bar(name="vanilla", x=layer_df["layer"], y=layer_df["vanilla"],
-                         marker_color=COLORS["vanilla"], offsetgroup="vanilla"), row=1, col=1)
+                         marker_color=COLORS["vanilla"], offsetgroup="vanilla",
+                         legend="legend"), row=1, col=1)
     topk = layer_df["topk"].to_numpy()
-    correction = topk * (1 - topk / 2)                                      # S - s = s - s²/2 (paper §D)
+    correction = topk * (1 - topk / 2)                                      # S − s = s − s²/2 (paper §D)
     fig.add_trace(go.Bar(name="topk (raw)", x=layer_df["layer"], y=topk,
-                         marker_color=GREY_RAW, offsetgroup="topk"), row=1, col=1)
+                         marker_color=GREY_RAW, offsetgroup="topk",
+                         legend="legend"), row=1, col=1)
     fig.add_trace(go.Bar(name="topk (corrected)", x=layer_df["layer"], y=correction,
-                         base=topk, marker_color=GREY_CORR, offsetgroup="topk"), row=1, col=1)
+                         base=topk, marker_color=GREY_CORR, offsetgroup="topk",
+                         legend="legend"), row=1, col=1)
     fig.update_xaxes(title="<b>Layer</b>", tickvals=layer_df["layer"].tolist(),
                      gridcolor=GRID, row=1, col=1)
-    fig.update_yaxes(title="<b>MSE</b>", gridcolor=GRID, row=1, col=1)
+    fig.update_yaxes(title="<b>NMSE</b>", gridcolor=GRID, row=1, col=1)
 
-    # Hoyer panel — two grouped bars
-    fig.add_trace(go.Bar(name="mixed", x=[f"{a:g}" for a in alpha_df["alpha"]], y=alpha_df["mixed"],
-                         marker_color=COLORS["mixed"], offsetgroup="mixed",
-                         showlegend=False), row=2, col=1)
-    fig.add_trace(go.Bar(name="vanilla", x=[f"{a:g}" for a in alpha_df["alpha"]], y=alpha_df["vanilla"],
-                         marker_color=COLORS["vanilla"], offsetgroup="vanilla",
-                         showlegend=False), row=2, col=1)
-    fig.update_xaxes(title="<b>α</b>", gridcolor=GRID, row=2, col=1)
-    fig.update_yaxes(title="<b>MSE</b>", gridcolor=GRID, row=2, col=1)
+    # Pareto — points labelled with α, lines connect within each kind. Own legend on the right.
+    for df, kind, textpos in (
+        (pareto_mixed, "mixed", "top right"),
+        (pareto_vanilla, "vanilla", "bottom left"),
+    ):
+        fig.add_trace(go.Scatter(
+            x=df["hoyer"], y=df["mse"],
+            mode="lines+markers+text",
+            name=kind,
+            line=dict(color=COLORS[kind], width=2),
+            marker=dict(size=8, color=COLORS[kind]),
+            text=[f"α={a:g}" for a in df["alpha"]],
+            textposition=textpos,
+            textfont=dict(size=9, color=COLORS[kind]),
+            legend="legend2",
+        ), row=1, col=2)
+    fig.update_xaxes(title="(←  sparser   denser  →)",
+                     gridcolor=GRID, range=[0, 0.81], row=1, col=2)
+    fig.update_yaxes(title="<b>NMSE</b>", gridcolor=GRID, row=1, col=2)
 
-    fig.update_layout(barmode="group", legend=dict(orientation="h", yanchor="bottom", y=1.05, x=0))
-    fig.update_annotations(font_size=12)
-    return style(fig, width=820, height=560, showlegend=True)
+    # Two horizontal legends, each centred over its own panel.
+    # Bar panel x-domain ≈ [0, 0.555], pareto panel x-domain ≈ [0.62, 1.0].
+    fig.update_layout(
+        barmode="group",
+        legend=dict(orientation="h", yanchor="bottom", y=1.04,
+                    xanchor="center", x=0.275),
+        legend2=dict(orientation="h", yanchor="bottom", y=1.04,
+                     xanchor="center", x=0.81),
+    )
+    return style(fig, width=1300, height=440, showlegend=True)

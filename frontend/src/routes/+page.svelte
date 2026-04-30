@@ -6,7 +6,6 @@
 
   let { data } = $props();
   let index = $derived(data.index);
-  let curated = $derived(data.curated?.picks ?? null);
 
   let view = $derived(page.url.searchParams.get("view") === "umap" ? "umap" : "scatter");
 
@@ -21,11 +20,9 @@
     return c;
   }));
 
-  let sidebar = $derived(curated
-    ? curated.map((p) => ({ id: p.id, label: p.label, value: "?" }))
-    : [...index.ids]
-        .sort((a, b) => index.density[a] - index.density[b]).slice(0, 50)
-        .map((id) => ({ id, label: null, value: index.density[id].toFixed(3) })));
+  // Server always emits `curated.json` (with random picks if no Claude run).
+  // Frontend never falls back — `data.curated.picks` is the source of truth.
+  let sidebar = $derived(data.curated.picks);
 
   const labels = { scatter: { x: "density", y: "rank" }, umap: { x: "UMAP-1", y: "UMAP-2" } };
 </script>
@@ -33,9 +30,7 @@
 <svelte:head><title>bae · overview</title></svelte:head>
 
 <div class="grid grid-cols-[20rem_1fr] grid-rows-1 h-full divide-x divide-base-200">
-  <CompositeList
-    title={`${curated ? "curated" : "lowest density"} · top ${sidebar.length}`}
-    items={sidebar} />
+  <CompositeList items={sidebar} />
 
   <section class="flex flex-col gap-4 p-6 min-h-0">
     <div role="tablist" class="tabs tabs-box self-center">

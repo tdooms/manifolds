@@ -10,11 +10,11 @@
   let curatedById = $derived(Object.fromEntries(
     (page.data.curated?.picks ?? []).map((p) => [p.id, p.label])));
   let neighbours = $derived((meta?.neighbours_top20 ?? [])
-    .map(([id, cos]) => ({ id, label: curatedById[id] ?? null, value: cos.toFixed(3) })));
+    .map(([id, cos]) => ({ id, label: curatedById[id] ?? null, value: cos })));
 </script>
 
 <div class="grid grid-cols-[20rem_1fr_28rem] grid-rows-1 h-full divide-x divide-base-200">
-  <CompositeList title="nearest 20 · similarity" items={neighbours} />
+  <CompositeList items={neighbours} />
 
   <section class="relative bg-base-100">
     <ManifoldScene {points} />
