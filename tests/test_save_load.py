@@ -24,7 +24,7 @@ def test_save_load_roundtrip(tmp_path, monkeypatch, device, kind, version):
     folder = tmp_path / "test-base" / ae.config.name
     cfg = Config(**json.loads((folder / "config.json").read_text()))
     rebuilt = Autoencoder._subclasses[(kind, version)](cfg).to(device)
-    load_model(rebuilt, str(folder / "model.safetensors"), strict=False)
+    load_model(rebuilt, str(folder / "model.safetensors"), strict=True)
 
     for (k, a), (_, b) in zip(ae.state_dict().items(), rebuilt.state_dict().items()):
         assert torch.equal(a.cpu(), b.cpu()), f"mismatch on {k}"

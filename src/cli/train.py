@@ -14,6 +14,7 @@ immediately. There is no fall-through.
 Saves to ``WEIGHTS / <base> / <ae.config.name>``.
 """
 import pathlib
+import shutil
 
 import hydra
 import torch
@@ -26,6 +27,18 @@ from transformers import AutoConfig
 
 from autoencoders import WEIGHTS, Autoencoder
 from autoencoders.utils import Cache, LiveCache, Sparsifier
+
+
+def gauge_invariant_topk(w, k, left, right):
+    """Top-k by gauge-invariant effective contribution: ``|D[k,j]| · ‖L_j‖ · ‖R_j‖``.
+    Avoids phantom features (large D, vanishing L/R) winning the Sparsifier mask."""
+    with torch.no_grad():
+        scale = (left.norm(dim=1) * right.norm(dim=1)).to(w.dtype)
+    score = (w.abs() * scale[None, :]).flatten()
+    _, idx = score.topk(k)
+    mask = torch.zeros_like(score, dtype=w.dtype)
+    mask[idx] = 1
+    return mask.view_as(w)
 
 
 @hydra.main(config_path="conf", config_name="train", version_base=None)
@@ -94,28 +107,18 @@ def main(cfg: DictConfig) -> None:
     )
 
     # Muon for 2-D weights, AdamW for 1-D (e.g. Mixed's per-composite Hoyer offset).
-    weights = [p for p in autoencoder.parameters() if p.dim() == 2]
-    scalars = [p for p in autoencoder.parameters() if p.dim() == 1]
+    weights, scalars = [], []
+    for p in autoencoder.parameters():
+        (weights if p.dim() == 2 else scalars).append(p)
     optimizers = [Muon(weights, lr=cfg.muon_lr, weight_decay=0)]
     if scalars:
         optimizers.append(torch.optim.AdamW(scalars, lr=cfg.muon_lr, weight_decay=0))
-
-    # Top-k by gauge-invariant effective contribution: |D[k,j]|·‖L_j‖·‖R_j‖. Avoids phantom
-    # features (large D, vanishing L/R) winning the mask.
-    def importance(w, k):
-        with torch.no_grad():
-            s = (autoencoder.left.weight.norm(dim=1) * autoencoder.right.weight.norm(dim=1)).to(w.dtype)
-        score = (w.abs() * s[None, :]).flatten()
-        _, idx = score.topk(k)
-        mask = torch.zeros_like(score, dtype=w.dtype)
-        mask[idx] = 1
-        return mask.view_as(w)
 
     sparsifier = Sparsifier(
         autoencoder.sparsify,
         nnz=cfg.sparsifier.nnz,
         total_steps=cfg.steps,
-        mask_fn=importance,
+        mask_fn=lambda w, k: gauge_invariant_topk(w, k, autoencoder.left.weight, autoencoder.right.weight),
         warmup=cfg.sparsifier.warmup,
         finetune=cfg.sparsifier.finetune,
     )
@@ -142,7 +145,7 @@ def main(cfg: DictConfig) -> None:
         metrics["train/scale"] = scale.item()
         metrics["train/loss"] = loss.item()
         metrics["train/learning_rate"] = optimizers[0].param_groups[0]["lr"]
-        metrics["train/grad_norm"] = torch.nn.utils.get_total_norm([p.grad for p in params if p.grad is not None])
+        metrics["train/grad_norm"] = torch.nn.utils.get_total_norm([p.grad for p in params])
         metrics["train/weight_norm"] = torch.nn.utils.get_total_norm([p.data for p in params])
         metrics.setdefault("train/nnz", sparsifier.nnz)                     # AE-reported nnz wins (e.g. STE-mask)
 
@@ -161,7 +164,6 @@ def main(cfg: DictConfig) -> None:
     autoencoder.save(cfg.model_name, push_to_hub=cfg.push_to_hub)
 
     if cfg.promote:                                                         # immutable privileged copy
-        import shutil
         src = WEIGHTS / base / autoencoder.config.name
         dst = WEIGHTS / base / "production" / autoencoder.config.name
         if dst.exists():

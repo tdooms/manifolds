@@ -11,15 +11,10 @@ cache alone.
 """
 import argparse
 import importlib
-import pkgutil
 
 import figures
 from cli.plot import CACHE  # single source of truth for paths
 from figures import _cache
-
-
-def _available() -> list[str]:
-    return sorted(m.name for m in pkgutil.iter_modules(figures.__path__) if not m.name.startswith("_"))
 
 
 def main() -> None:
@@ -30,7 +25,7 @@ def main() -> None:
     args = p.parse_args()
 
     if args.list or not args.names:
-        print("\n".join(_available()))
+        print("\n".join(figures.discover()))
         return
 
     for name in args.names:

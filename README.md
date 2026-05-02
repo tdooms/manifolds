@@ -8,8 +8,8 @@ Official repository for [finding manifolds with bilinear autoencoders](https://o
 uv sync --extra dev
 uv run extract                                                                 # base model → activation cache
 uv run train activations=_activations/qwen3.5-0.8b-l18-mlp autoencoder.kind=mixed   # cache → AE weights
-uv run render autoencoder.kind=mixed                                           # cache + AE → per-composite manifold data
-cd frontend && npm install && npm run dev                                      # dashboard at http://localhost:4321
+uv run dashboard _weights/qwen3.5-0.8b/<name>                                  # cache + AE → per-composite manifold data
+cd frontend && npm install && npm run dev                                      # http://localhost:5173
 ```
 
 `uv run train` without `activations=` runs in **live mode**: activations stream from the base model on-the-fly via `LiveCache`, no disk usage, ~1.5× wall-time per step. Useful for layer sweeps where caching every layer would be wasteful.
@@ -39,10 +39,10 @@ Five `uv run` entrypoints. Hydra-driven; `train.yaml` is the shared config, `ext
 | --- | --- | --- | --- |
 | `uv run extract` | streamed HF dataset | `_activations/...` | [`extract.yaml`](src/cli/conf/extract.yaml) |
 | `uv run train` | `_activations/...` (cache) **or** base model (live) | `_weights/...` | [`train.yaml`](src/cli/conf/train.yaml) |
-| `uv run render` | `_activations/...` + `_weights/...` | `artifacts/manifolds/...` | (uses `train.yaml`) |
+| `uv run dashboard <weights>` | `_activations/...` + `_weights/...` | `artifacts/manifolds/...` | — |
 | `uv run prepare <fig>` | `_weights/...`, `_activations/...` | `artifacts/figures/cache/<fig>/` (the data bottleneck) | — |
 | `uv run plot <fig>` | `artifacts/figures/cache/<fig>/` | `artifacts/figures/{pdf,png}/<fig>.{pdf,png}` | — |
-| `uv run refine` | (any source file) | `artifacts/review/<file>.json` (iterative claude-subagent code-taste loop) | — |
+| `uv run refine <file>...` | (any source file) | `artifacts/review/<file>.json` (iterative claude-subagent code-taste loop) | — |
 
 `prepare` and `plot` are split by a strict data bottleneck: `prepare` is the only step that touches the GPU and produces the cached `compute()` output, `plot` is pure-render and reproduces the same figure from cache alone. Re-rendering after a render-only edit (palette, layout) is GPU-free; only math changes that affect `compute()` need a re-`prepare`.
 
@@ -101,9 +101,12 @@ token_id = seqs[seq_idx[0], pos[0]]
 Static site under [frontend/](frontend/) — Astro + Svelte + Tailwind / DaisyUI + Three.js (3D scatter) + ECharts + Apache Arrow. Reads `artifacts/manifolds/<base>/<name>/`; the active AE is set in [frontend/src/lib/data.js](frontend/src/lib/data.js).
 
 ```bash
-cd frontend && npm install && npm run dev          # http://localhost:4321
-node test/test_feather.mjs                         # data-contract test
+cd frontend && npm install && npm run dev          # http://localhost:5173
 ```
+
+Deploy via `bin/deploy.sh` (one-shot push of the active AE to R2 + Cloudflare Pages).
+Required env / config: `rclone` configured with an `r2:` remote, `wrangler` authenticated,
+`R2_BUCKET` / `R2_PUBLIC_HASH` / `PAGES_PROJECT` / `PAGES_URL` set at the top of the script.
 
 ## Paper experiments
 
@@ -167,7 +170,7 @@ Granularity matches `HOYERS = (0.0, 0.1, …, 1.0)` in [src/figures/sweeps.py](s
 #### Step 4 — render
 
 ```bash
-uv run plot sweeps -r        # -r ignores the figure cache and rebuilds from the new checkpoints
+uv run prepare sweeps && uv run plot sweeps   # rebuild the figure cache, then render
 ```
 
 **Total budget**: pre-harvest ~5.5 hr + layer sweep ~9 hr + hoyer sweep ~5.5 hr ≈ **20 hr**.
@@ -228,6 +231,7 @@ cp -r _weights/<base>/<config-name> _weights/<base>/production/
 - **Manifold colour is non-negative.** Uses `|B| = V diag(|λ|) Vᵀ` so interfering eigvecs never cancel.
 - **No CWD-relative artifacts.** `WEIGHTS` / `ACTIVATIONS` / `MANIFOLDS` are anchored to the repo root; commands work from any subdir.
 - **`workspace/transient/`** holds one-off scripts. Anything repeated belongs in [src/cli/](src/cli/) as a `uv run` command.
+- **`artifacts/figures/transient/`** holds throw-away PNGs from those scripts. If a plot proves worth keeping, promote it to a `src/figures/<name>.py` module so it joins the canonical `artifacts/figures/{pdf,png}/` outputs and is regenerable from cached `compute()`.
 
 ## Repository layout
 
@@ -239,7 +243,7 @@ src/
     v2/                production AEs (mixed, vanilla, combined, ordered, topk)
     utils/             cache, sparsifier, density / tiled bilinear products, hooks
   analysis/manifold.py per-composite eigvec projections + intensity + h
-  cli/                 train, extract, render, plot, refine entrypoints
+  cli/                 train, extract, dashboard, prepare, plot, refine entrypoints
   figures/             paper figure modules
 frontend/              Astro + Svelte dashboard
 tests/                 pytest (61 tests covering invariants, conservation, gauge, schedule, ...)

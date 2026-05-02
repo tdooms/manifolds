@@ -12,7 +12,6 @@ Writes both PDF (vector, paper-ready) and PNG (raster, easy to preview) into
 import argparse
 import importlib
 import pathlib
-import pkgutil
 
 import figures
 from figures import _cache
@@ -22,10 +21,6 @@ CACHE = FIGS / "cache"                                                      #   
 FORMATS = ("pdf", "png")                                                    #   plot's output
 
 
-def _available() -> list[str]:
-    return sorted(m.name for m in pkgutil.iter_modules(figures.__path__) if not m.name.startswith("_"))
-
-
 def main() -> None:
     p = argparse.ArgumentParser(prog="plot", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("name", nargs="?", help="figure module under figures.*")
@@ -33,7 +28,7 @@ def main() -> None:
     args = p.parse_args()
 
     if args.list or not args.name:
-        print("\n".join(_available()))
+        print("\n".join(figures.discover()))
         return
 
     cache_dir = CACHE / args.name
@@ -48,10 +43,7 @@ def main() -> None:
         out_dir = FIGS / ext
         out_dir.mkdir(parents=True, exist_ok=True)
         path = out_dir / f"{args.name}.{ext}"
-        if ext == "png":
-            fig.write_image(path, scale=2)
-        else:
-            fig.write_image(path)
+        fig.write_image(path, scale=2 if ext == "png" else 1)
         print(f"wrote {path}")
 
 

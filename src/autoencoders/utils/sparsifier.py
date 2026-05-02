@@ -5,8 +5,6 @@ import torch
 from torch import nn
 from torch.nn.utils import parametrize
 
-POWER = 2.0                                                                # (1-t)^POWER decay; gentler landing as t↑
-
 
 def topk_mask(w, k):
     """Binary top-k indicator on |w| — exactly k ones, ties broken by index order."""
@@ -51,7 +49,7 @@ class Sparsifier:
         if self._step >= self.finetune_start:
             return
         t = min(1.0, self._step / max(1, self.warmup_end))
-        keep_frac = self.target_nnz + (1 - self.target_nnz) * (1 - t) ** POWER
+        keep_frac = self.target_nnz + (1 - self.target_nnz) * (1 - t) ** 2
         for _, mask, w in self.items:
             k = round(w.numel() * keep_frac)
             mask.copy_(self.mask_fn(w, k))

@@ -1,11 +1,7 @@
 <script>
   import { base } from "$app/paths";
   import { page } from "$app/state";
-  import { BASE, NAME } from "$lib/data.js";
-
-  // Strip the `production/` prefix when surfacing the AE name in the chrome —
-  // the on-disk path layout is implementation detail.
-  let aeDisplay = NAME.replace(/^production\//, "");
+  import { BASE, NAME_DISPLAY } from "$lib/data.js";
 
   let stats = $derived.by(() => {
     const m = page.data?.meta, idx = page.data?.index;
@@ -94,7 +90,7 @@
     <span>{BASE}</span>
     <span class="text-base-content/20">/</span>
     <div class="tooltip tooltip-bottom cursor-help flex min-w-0" data-tip="Autoencoder">
-      <span class="truncate">{aeDisplay}</span>
+      <span class="truncate">{NAME_DISPLAY}</span>
     </div>
     {#if stats}
       <span class="text-base-content/20">/</span>

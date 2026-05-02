@@ -16,15 +16,21 @@ Both ``LiveCache`` and ``CacheWriter`` (used by ``extract.py``) sit on top of th
 :func:`live_source` generator — the model + tokenizer + streaming dataloader + hook
 machinery is owned by exactly one place.
 """
+import itertools
 import json
 import pathlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import torch
+from datasets import load_dataset
 from safetensors import safe_open
 from safetensors.torch import save_file
+from torch.utils.data import DataLoader
 from tqdm import tqdm
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+from autoencoders.utils.hooks import Hooked, hook_module
 
 COLUMNS = ("acts", "seq_idx", "pos")
 
@@ -69,12 +75,6 @@ def live_source(
         ``(acts, seq_idx, pos, input_ids)`` per LLM batch — first three are token-flat
         (mask applied), ``input_ids`` is the un-masked ``(b, t)`` tensor for provenance.
     """
-    from datasets import load_dataset
-    from torch.utils.data import DataLoader
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-
-    from autoencoders.utils.hooks import Hooked, hook_module
-
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     model = AutoModelForCausalLM.from_pretrained(model_name, dtype="auto", device_map="auto")
     model = torch.compile(model)
@@ -286,7 +286,7 @@ class CacheWriter:
             bufs = {k: [v[keep]] for k, v in cat.items()}
             idx += 1
 
-        for _, tensors in tqdm(zip(range(steps), source), total=steps, desc="caching activations"):
+        for tensors in tqdm(itertools.islice(source, steps), total=steps, desc="caching activations"):
             for k, t in zip(COLUMNS, tensors):
                 bufs[k].append(t.cpu())
             mu_sum += bufs["acts"][-1].float().sum(0)

@@ -17,7 +17,7 @@ export function parseIPC(buffer) {
   return cols;
 }
 
-const Q = 1 / 32767;
+const INT16_SCALE = 1 / 32767;                                              // dequantize int16 [-32767, 32767] → [-1, 1]
 
 /**
  * Dequantize a manifold composite. xyz coords come from the int16 `x/y/z`
@@ -29,9 +29,9 @@ export function dequantize(feather, meta, vocab) {
   const n = feather.x.length;
   const xyz = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
-    xyz[3 * i]     = feather.x[i] * Q;
-    xyz[3 * i + 1] = feather.y[i] * Q;
-    xyz[3 * i + 2] = feather.z[i] * Q;
+    xyz[3 * i]     = feather.x[i] * INT16_SCALE;
+    xyz[3 * i + 1] = feather.y[i] * INT16_SCALE;
+    xyz[3 * i + 2] = feather.z[i] * INT16_SCALE;
   }
   // h is Int8Array; signed normalized [-1, 1].
   const signed = new Float32Array(n);

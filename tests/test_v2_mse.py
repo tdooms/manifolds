@@ -63,14 +63,15 @@ def test_offset_does_not_leak_into_forward(device):
     assert torch.equal(f0, f1)
 
 
-def test_train_hoyer_metric_logs_mean_density(device):
+@pytest.mark.parametrize("hoyer", [0.0, 0.3, 1.0])
+def test_train_hoyer_metric_logs_mean_density(device, hoyer):
     """``train/hoyer`` is the *unweighted* mean per-composite density — the comparable scalar
-    across runs regardless of HOYER_POWER. The loss internally uses ``d.pow(p).mean()`` for
-    sharper aggregation; the metric stays as ``d.mean()``.
+    across runs regardless of HOYER_POWER and α. The loss internally uses ``d.pow(p).mean()``
+    for sharper aggregation; the metric stays as ``d.mean()``.
     """
     from autoencoders.utils import density
     ae = Autoencoder.from_config(
-        "mixed", version=2, d_model=32, expansion=4, bottleneck=2, hoyer=0.3, layer=0
+        "mixed", version=2, d_model=32, expansion=4, bottleneck=2, hoyer=hoyer, layer=0
     ).to(device).double()
     x = torch.randn(16, 32, device=device, dtype=torch.float64)
     _, metrics = ae.loss_fn(x, torch.tensor(1.0, device=device))

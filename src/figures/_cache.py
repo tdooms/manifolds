@@ -49,7 +49,7 @@ def load(path: pathlib.Path) -> dict[str, Any]:
             out[f.stem] = pl.read_ipc(f)
         elif f.suffix == ".safetensors":
             tensors = load_file(f)
-            out[f.stem] = tensors[f.stem] if list(tensors.keys()) == [f.stem] else tensors
+            out[f.stem] = tensors[f.stem] if len(tensors) == 1 else tensors
         elif f.suffix == ".json":
             out[f.stem] = json.loads(f.read_text())
     return out

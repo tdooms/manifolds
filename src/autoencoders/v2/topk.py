@@ -4,23 +4,19 @@ inside the encoder. No external Sparsifier, no Hoyer penalty in the loss — kep
 import torch
 from torch import nn
 
-from autoencoders.base import Autoencoder, Config
+from autoencoders.base import Autoencoder
 from autoencoders.utils import density
 
 
-class TopK(Autoencoder, kind="topk", version=2):
+class TopK(Autoencoder, kind="topk"):
     def __init__(self, config) -> None:
         super().__init__(config)
-        self.k = config.k or 64
+        self.k = config.k
         self.encoder = nn.Linear(config.d_model, config.d_features, bias=False)
         self.decoder = nn.Linear(config.d_features, config.d_model, bias=False)
         torch.nn.init.orthogonal_(self.encoder.weight)
         with torch.no_grad():
             self.decoder.weight.copy_(self.encoder.weight.T)                # tied init
-
-    @staticmethod
-    def from_config(**kwargs):
-        return TopK(Config(kind="topk", version=2, **kwargs))
 
     def network(self, mod="inp"):
         raise NotImplementedError("TopK SAE has no tensor-network factorisation.")
@@ -32,12 +28,11 @@ class TopK(Autoencoder, kind="topk", version=2):
         return f
 
     def forward(self, x):
-        assert x.dim() == 2, "TopK expects flat (n, d_model)"
+        assert x.dim() == 2, f"v2 AEs expect token-flat (n, d_model); got {tuple(x.shape)}"
         return self._topk(self.encoder(x))
 
     @torch.compile(fullgraph=True)
     def loss_fn(self, x, scale):
-        assert x.dim() == 2, "TopK.loss_fn expects flat (n, d_model)"
         f = self._topk(self.encoder(x))
         recon = self.decoder(f)
 

@@ -30,8 +30,10 @@ Neighbours are computed in the top-K basis via
     ⟨B_i, B_j⟩_F = Σ_a Σ_b Λ_i[a] Λ_j[b] (u_i[a]ᵀ u_j[b])²
 which costs O(m² · K²) — fast enough to bake into the constructor.
 """
+import itertools
 import json
 import pathlib
+from collections.abc import Callable
 
 import polars as pl
 import torch
@@ -40,30 +42,31 @@ from tqdm import tqdm
 
 
 @torch.no_grad()
-def topk_eigh(forms_chunked, K, chunk=256):
-    """Top-K eigvecs/vals from a (m, d, d) symmetric forms tensor, computed in
-    chunks so the (m, d, d) input never has to fit on a single device. The
-    forms argument can either be the full tensor or a callable ``forms_chunked(s, e)``
-    yielding the slice ``forms[s:e]`` on demand (used by render.py to avoid
-    materialising the full m·d² tensor at scale).
+def topk_eigh(forms: torch.Tensor, K: int, chunk: int = 256):
+    """Top-K |eigvec/val| pairs from a stacked symmetric forms tensor ``(m, d, d)``,
+    computed chunk-by-chunk so the eigh never sees more than ``chunk`` matrices at once.
     """
-    if callable(forms_chunked):
-        # Shape probe via a single-element slice
-        sample = forms_chunked(0, 1)
-        m_total = forms_chunked.m
-        d = sample.shape[1]
-        device = sample.device
-        del sample
-    else:
-        m_total, d, _ = forms_chunked.shape
-        device = forms_chunked.device
+    return _topk_eigh_chunked(lambda s, e: forms[s:e], forms.shape[0], K, chunk,
+                              device=forms.device)
 
-    eigvals = torch.zeros(m_total, d, device=device)
-    u_top = torch.zeros(m_total, d, K, device=device)
-    l_top = torch.zeros(m_total, K, device=device)
-    for s in range(0, m_total, chunk):
-        e = min(s + chunk, m_total)
-        forms = forms_chunked(s, e) if callable(forms_chunked) else forms_chunked[s:e]
+
+@torch.no_grad()
+def topk_eigh_chunked(forms_fn: Callable, m: int, K: int, chunk: int = 256, *,
+                      device: torch.device):
+    """Same as :func:`topk_eigh`, but the forms tensor is materialised on demand: ``forms_fn(s, e)``
+    yields the chunk ``forms[s:e]``. Used when the full ``(m, d, d)`` would not fit on the device.
+    """
+    return _topk_eigh_chunked(forms_fn, m, K, chunk, device=device)
+
+
+def _topk_eigh_chunked(forms_fn: Callable, m: int, K: int, chunk: int, *, device):
+    d = forms_fn(0, 1).shape[1]                                             # one-element probe for d
+    eigvals = torch.zeros(m, d, device=device)
+    u_top = torch.zeros(m, d, K, device=device)
+    l_top = torch.zeros(m, K, device=device)
+    for s in range(0, m, chunk):
+        e = min(s + chunk, m)
+        forms = forms_fn(s, e)
         ev, eigvecs = torch.linalg.eigh(forms)
         eigvals[s:e] = ev.float()
         idx = ev.abs().topk(K, dim=-1).indices
@@ -104,8 +107,7 @@ class Manifold:
         h_abs_sum = torch.zeros(m, device=device)
         intensity_sum = torch.zeros(m, device=device)                              # for A-ES weight floor
         n_tokens = 0
-        for _, (acts, _, _) in tqdm(zip(range(steps), iter(cache)),
-                                    total=steps, desc="stats"):
+        for acts, _, _ in tqdm(itertools.islice(cache, steps), total=steps, desc="stats"):
             x = acts.to(device, non_blocking=True).float()
             n_tokens += x.shape[0]
             for cs in range(0, m, chunk):
@@ -125,15 +127,14 @@ class Manifold:
         edges = h_min.unsqueeze(1) + edges * (h_max - h_min).unsqueeze(1)
         bin_step = ((h_max - h_min) / hist_bins).clamp_min(1e-12)
 
-        heap_keys = torch.full((m, k), float("-inf"), device=device)
-        heap_feats = torch.zeros((m, k, 3), device=device)
-        heap_h = torch.zeros((m, k), device=device)
-        heap_seq = torch.zeros((m, k), dtype=torch.int32, device=device)
-        heap_pos = torch.zeros((m, k), dtype=torch.int32, device=device)
+        kept_keys = torch.full((m, k), float("-inf"), device=device)
+        kept_feats = torch.zeros((m, k, 3), device=device)
+        kept_h = torch.zeros((m, k), device=device)
+        kept_seq = torch.zeros((m, k), dtype=torch.int32, device=device)
+        kept_pos = torch.zeros((m, k), dtype=torch.int32, device=device)
         h_counts = torch.zeros(m, hist_bins, device=device, dtype=torch.int64)
 
-        for _, (acts, s_idx, p_idx) in tqdm(zip(range(steps), iter(cache)),
-                                            total=steps, desc="reservoir"):
+        for acts, s_idx, p_idx in tqdm(itertools.islice(cache, steps), total=steps, desc="reservoir"):
             x = acts.to(device, non_blocking=True).float()
             s_idx = s_idx.to(device, non_blocking=True).int()
             p_idx = p_idx.to(device, non_blocking=True).int()
@@ -156,22 +157,22 @@ class Manifold:
                 weight = (intensity + mean_intensity[cs:ce]).square()
                 new_keys = torch.rand(n, ce - cs, device=device).log() / weight     # (n, c)
 
-                cand_keys = torch.cat([heap_keys[cs:ce].T, new_keys], dim=0)        # (k+n, c)
+                cand_keys = torch.cat([kept_keys[cs:ce].T, new_keys], dim=0)        # (k+n, c)
                 top_keys, top_idx = cand_keys.topk(k, dim=0)
                 cand_feats = torch.cat(
-                    [heap_feats[cs:ce].permute(1, 0, 2), feats], dim=0)
-                cand_h = torch.cat([heap_h[cs:ce].T, h], dim=0)
+                    [kept_feats[cs:ce].permute(1, 0, 2), feats], dim=0)
+                cand_h = torch.cat([kept_h[cs:ce].T, h], dim=0)
                 ns = s_idx[:, None].expand(n, ce - cs)
                 np_ = p_idx[:, None].expand(n, ce - cs)
-                cand_seq = torch.cat([heap_seq[cs:ce].T, ns], dim=0)
-                cand_pos = torch.cat([heap_pos[cs:ce].T, np_], dim=0)
+                cand_seq = torch.cat([kept_seq[cs:ce].T, ns], dim=0)
+                cand_pos = torch.cat([kept_pos[cs:ce].T, np_], dim=0)
 
-                heap_keys[cs:ce] = top_keys.T
-                heap_feats[cs:ce] = cand_feats.gather(
+                kept_keys[cs:ce] = top_keys.T
+                kept_feats[cs:ce] = cand_feats.gather(
                     0, top_idx.unsqueeze(-1).expand(k, ce - cs, 3)).permute(1, 0, 2)
-                heap_h[cs:ce] = cand_h.gather(0, top_idx).T
-                heap_seq[cs:ce] = cand_seq.gather(0, top_idx).T
-                heap_pos[cs:ce] = cand_pos.gather(0, top_idx).T
+                kept_h[cs:ce] = cand_h.gather(0, top_idx).T
+                kept_seq[cs:ce] = cand_seq.gather(0, top_idx).T
+                kept_pos[cs:ce] = cand_pos.gather(0, top_idx).T
 
         # Neighbours via rank-truncated Grassmann cosine — ‖U_iᵀU_j‖²_F over only
         # the nonzero-eigval directions, normalised by √(rank_i · rank_j). Pure
@@ -203,10 +204,10 @@ class Manifold:
         del sim, abs_sim, mask, ranks
 
         self.eigvals = eigvals.cpu()
-        self.feats = heap_feats.cpu()
-        self.h = heap_h.cpu()
-        self.seq_idx = heap_seq.cpu()
-        self.pos = heap_pos.cpu()
+        self.feats = kept_feats.cpu()
+        self.h = kept_h.cpu()
+        self.seq_idx = kept_seq.cpu()
+        self.pos = kept_pos.cpu()
         self.hist_counts = h_counts.cpu()
         self.hist_edges = edges.cpu()
         self.h_abs_sum = h_abs_sum.cpu()
@@ -232,11 +233,11 @@ class Manifold:
             seq_idx = self.seq_idx[idx].long()
             pos = self.pos[idx].long()
 
-            centre = feats.mean(0)
-            centred = feats - centre
-            radius = max(centred.norm(dim=-1).amax().item(), 1e-12)
-            origin = (-centre / radius).tolist()
-            xyz_q = (centred / radius * 32767).round().short()
+            center = feats.mean(0)
+            centered = feats - center
+            radius = max(centered.norm(dim=-1).amax().item(), 1e-12)
+            origin = (-center / radius).tolist()
+            xyz_q = (centered / radius * 32767).round().short()
 
             # Signed quantization: int8 in [-127, 127], normalized by max|h|.
             # Frontend reads `h_q / 127 * h_scale` for the actual signed value,

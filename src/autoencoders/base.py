@@ -19,14 +19,14 @@ class Config:
     """Hyperparameters defining an AE; derives ``d_features``/``d_composites`` and canonical ``name``."""
     def __init__(
         self,
-        d_model: int,                       # hook-point dimension
         layer: int,                         # hooked layer index
         kind: str,                          # AE kind ("mixed", "vanilla", ...)
+        d_model: int = 0,                   # hook-point dimension; 0 when only the canonical name is needed
         expansion: int = 4,                 # d_features = d_model · expansion
         bottleneck: int = 2,                # d_composites = d_model · bottleneck (Mixed/Combined only)
         hoyer: float = 0.0,                 # activation-Hoyer regulariser weight
         hoyer_w: float = 0.0,               # weight-Hoyer regulariser weight (mixed-weighted only)
-        hook: str = "mlp",           # "mlp" (post-attn residual) or "layer" (pre-block)
+        hook: str = "mlp",                  # "mlp" (post-attn residual) or "layer" (pre-block)
         version: int = 2,                   # canonical = 2
         tags: tuple[str, ...] = (),         # extra suffixes on the saved-model name
         tiles: int | None = None,           # tiled bilinear product tile count; None = ceil(d_features/4096)
@@ -43,7 +43,7 @@ class Config:
         self.hook = hook
         self.version = version
         self.tags = tuple(tags)
-        self.tiles = tiles if tiles is not None else math.ceil(self.d_features / 4096)
+        self.tiles = tiles or math.ceil(self.d_features / 4096) or 1
         self.k = k
         self.penalty = penalty
 
@@ -72,16 +72,21 @@ class Config:
             *self.tags,
         ])
 
-    def __str__(self):
-        return self.__dict__.__str__()
 
 class Autoencoder(nn.Module):
-    """Registry-aware AE base; subclasses register via ``kind`` + ``version`` keyword args."""
+    """Registry-aware AE base. Subclasses register via ``kind=`` + ``version=`` keyword args;
+    pass ``aliases=("foo", ...)`` to register the same class under additional kinds (e.g. Mixed
+    serves both ``"mixed"`` and ``"dense"``). Abstract intermediates omit ``kind`` to skip
+    registration."""
     _subclasses = {}
 
-    def __init_subclass__(cls, *, kind: str, version: int, **kwargs):
+    def __init_subclass__(cls, *, kind: str | None = None, aliases: tuple[str, ...] = (),
+                          version: int = 2, **kwargs):
         super().__init_subclass__(**kwargs)
-        Autoencoder._subclasses[(kind, version)] = cls
+        if kind is None:
+            return
+        for k in (kind, *aliases):
+            Autoencoder._subclasses[(k, version)] = cls
 
     def __init__(self, config: Config) -> None:
         super().__init__()
@@ -116,7 +121,8 @@ class Autoencoder(nn.Module):
 
     @staticmethod
     def from_config(kind, version=2, **kwargs):
-        return Autoencoder._subclasses[(kind, version)].from_config(**kwargs)
+        cls = Autoencoder._subclasses[(kind, version)]
+        return cls(Config(kind=kind, version=version, **kwargs))
 
     def save(self, base: str, push_to_hub: bool = False):
         base = base.lower().split('/')[-1]
@@ -135,7 +141,7 @@ class Autoencoder(nn.Module):
         """Load from HF (``hf=True``) or local ``WEIGHTS/<base>/<name>/``."""
         base = base.lower().split('/')[-1]
         name = Config(kind=kind, version=version, layer=layer, expansion=expansion,
-                      bottleneck=bottleneck, hoyer=hoyer, tags=list(tags), d_model=0).name
+                      bottleneck=bottleneck, hoyer=hoyer, tags=tags).name
 
         if hf:
             config_path = hf_hub_download(repo_id=f"tdooms/{base}-scope", filename=f"{name}/config.json")
@@ -146,12 +152,7 @@ class Autoencoder(nn.Module):
 
         config = Config(**json.loads(pathlib.Path(config_path).read_text()))
         autoencoder = Autoencoder._subclasses[(kind, version)](config)
-
-        # strict=False lets older checkpoints load when the class gained parameters; missing
-        # keys keep their init values. Surfaced so silent shape-mismatches don't go unnoticed.
-        missing, unexpected = load_model(autoencoder, str(model_path), strict=False)
-        if missing or unexpected:
-            print(f"[Autoencoder.load] {name}: missing={missing} unexpected={unexpected}", flush=True)
+        load_model(autoencoder, str(model_path), strict=True)
         return autoencoder
 
     @abstractmethod

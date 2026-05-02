@@ -43,16 +43,10 @@ def load_ae(*, kind: str, expansion: int, bottleneck: int = 2, hoyer: float = 0.
     return ae
 
 
-def load_mixed(*, expansion: int, bottleneck: int, hoyer: float, tag: str = "", layer: int = LAYER):
-    """Convenience wrapper for the mixed kind."""
-    return load_ae(kind="mixed", expansion=expansion, bottleneck=bottleneck,
-                   hoyer=hoyer, tag=tag, layer=layer)
-
-
 @torch.no_grad()
 def eval_mse(ae, acts: torch.Tensor) -> float:
     """MSE via the AE's own ``loss_fn``. Kind-agnostic — works for mixed (quadratic
     per-token cosine-sim against ``xxᵀ``), vanilla (same), topk (linear ``‖x−recon‖²``).
     Pays a one-shot torch.compile per AE instance."""
-    _, metrics = ae.loss_fn(acts, torch.tensor(0.0).cuda())
+    _, metrics = ae.loss_fn(acts, torch.zeros((), device="cuda"))
     return float(metrics["train/mse"])

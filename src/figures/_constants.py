@@ -7,14 +7,27 @@ import math
 
 COLORS = {
     "combined": "#087F8C",
-    "mixed":    "#C2514E",
+    # Kind keys map to *display* concept colours: dense=red, sparse=purple,
+    # identity=blue. Keys keep the internal kind names for backward compat with
+    # on-disk checkpoints; see DISPLAY_NAMES below for the paper labels.
+    "dense":    "#C2514E",                                                  # warm red (display: dense)
+    "mixed":    "#7B5C8E",                                                  # aubergine / muted plum (display: sparse) — same chroma family as slate / terracotta
+    "vanilla":  "#5C7AA8",                                                  # cool slate (display: identity)
     "ordered":  "#D97A4F",                                                  # warm orange (was yellow-orange #FF9505)
-    "vanilla":  "#5C7AA8",                                                  # cool slate (was yellow-green #99C24E)
     "baseline": "#666666",
     "reordered": "#666666",
 }
 
-FONT = {"family": "Inter", "size": 13, "weight": 500, "color": "#282828"}
+# Paper-facing display names. Internal kind strings are kept (`vanilla`, `mixed`,
+# `dense`) for backward compatibility with on-disk checkpoints, but figures and
+# legends use these labels instead.
+DISPLAY_NAMES = {
+    "vanilla": "identity",
+    "mixed":   "sparse",
+    "dense":   "dense",
+}
+
+FONT = {"family": "Inter, Helvetica, Arial, sans-serif", "size": 14, "weight": 500, "color": "#282828"}
 
 # Sequential heatmap — cool slate-to-teal gradient. No yellow, no warm burn at high
 # values, prints clean on b&w. Mixed red stays the categorical accent for line plots;

@@ -24,6 +24,7 @@ import concurrent.futures as cf
 import json
 import os
 import pathlib
+import random
 import re
 import subprocess
 import time
@@ -37,7 +38,7 @@ from tqdm import tqdm
 from transformers import AutoTokenizer
 from umap import UMAP
 
-from analysis.manifold import Manifold, topk_eigh
+from analysis.manifold import Manifold, topk_eigh_chunked
 from autoencoders import ACTIVATIONS, MANIFOLDS, WEIGHTS, Autoencoder
 from autoencoders.base import Config
 from autoencoders.utils import Cache
@@ -64,9 +65,7 @@ def load_ae_from_path(path: pathlib.Path) -> Autoencoder:
     work."""
     config = Config(**json.loads((path / "config.json").read_text()))
     ae = Autoencoder._subclasses[(config.kind, config.version)](config)
-    missing, unexpected = load_model(ae, str(path / "model.safetensors"), strict=False)
-    if missing or unexpected:
-        logger.warning(f"load: missing={missing} unexpected={unexpected}")
+    load_model(ae, str(path / "model.safetensors"), strict=True)
     return ae
 
 
@@ -235,7 +234,9 @@ def main() -> None:
     t0 = time.time()
     weights = args.weights.resolve()
     base, name = split_weights_path(weights)
-    model_name = MODEL_NAMES.get(base) or sys_exit(f"unknown base {base!r} — add it to MODEL_NAMES")
+    if base not in MODEL_NAMES:
+        raise SystemExit(f"unknown base {base!r} — add it to MODEL_NAMES")
+    model_name = MODEL_NAMES[base]
 
     ae = load_ae_from_path(weights).cuda().float()
     ae.canonicalize()
@@ -262,17 +263,16 @@ def main() -> None:
     # Build forms in chunks; never all on GPU at once. Top-K reduction is
     # exact since rank(B) ≤ 2·nnz_per ≤ TOPK at our sparsity.
     d_model = left.shape[1]
-    class ChunkedForms:
-        def __init__(self): self.m = m
-        def __call__(self, s, e):
-            forms = torch.empty(e - s, d_model, d_model, device=device)
-            for j, k in enumerate(composite_ids[s:e]):
-                inds = down[k].abs().argsort(descending=True)[:nnz_per[k].item()]
-                sym = einsum(down[k, inds], left[inds], right[inds], "n, n a, n b -> a b")
-                forms[j] = 0.5 * (sym + sym.T)
-            return forms
 
-    eigvals, u_top, l_top = topk_eigh(ChunkedForms(), TOPK, chunk=128)
+    def chunked_forms(s, e):
+        forms = torch.empty(e - s, d_model, d_model, device=device)
+        for j, k in enumerate(composite_ids[s:e]):
+            inds = down[k].abs().argsort(descending=True)[:nnz_per[k].item()]
+            sym = einsum(down[k, inds], left[inds], right[inds], "n, n a, n b -> a b")
+            forms[j] = 0.5 * (sym + sym.T)
+        return forms
+
+    eigvals, u_top, l_top = topk_eigh_chunked(chunked_forms, m, TOPK, chunk=128, device=device)
     logger.info(f"eigh + top-{TOPK} done   cum {time.time()-t0:.1f}s")
 
     m_obj = Manifold(ae, cache, u_top, l_top, eigvals, steps=STEPS, k=2**13)
@@ -306,7 +306,7 @@ def main() -> None:
             "density": density.float().tolist(),
             "eff_rank": eff_ranks.float().tolist(),
             "importance": importance.float().tolist(),
-            "nnz": [int(nnz_per[c].item()) for c in composite_ids],
+            "nnz": nnz_per[alive.to(nnz_per.device)].cpu().tolist(),
             "umap_x": umap2[:, 0].tolist(),
             "umap_y": umap2[:, 1].tolist(),
         },
@@ -317,40 +317,35 @@ def main() -> None:
     (out / "index.json").write_text(json.dumps(
         {"model_name": model_name, "autoencoder": name, "n_composites": m}, indent=2))
 
-    vocab = {int(t): tokenizer.decode([int(t)]).replace("\n", " ⏎ ").replace("\t", " ⇥ ")
+    # JSON keys are strings; tokenizer ids are ints. Use str keys throughout downstream.
+    vocab = {str(t): tokenizer.decode([int(t)]).replace("\n", " ⏎ ").replace("\t", " ⇥ ")
              for t in sorted(active_ids)}
     (out / "vocab.json").write_text(json.dumps(vocab))
     logger.info(f"render done   m={m}, |vocab|={len(vocab)}   cum {time.time()-t0:.1f}s")
 
     importance_dict = {cid: float(importance[i]) for i, cid in enumerate(composite_ids)}
-    vocab_str = {str(k): v for k, v in vocab.items()}
     if args.describe:
-        curated = curate_describe(out, composite_ids, vocab_str, importance_dict)
+        curated = curate_describe(out, composite_ids, vocab, importance_dict)
     elif args.picks_only:
-        curated = curate_picks(out, importance_dict, vocab_str)
+        curated = curate_picks(out, importance_dict, vocab)
     else:
         # No-Claude default: random picks from the top-100 by importance, so the
         # frontend always has a populated `curated.json` and never branches on
-        # absence. Labels are null → frontend renders [placeholder].
-        import random
+        # absence. ``labels`` is always present (empty when no Claude pass ran).
         rng = random.Random(0)
         top = sorted(importance_dict, key=importance_dict.get, reverse=True)[:100]
         rng.shuffle(top)
-        curated = {"picks": [{"id": cid, "label": None} for cid in top[:N_PICKS]]}
+        curated = {"labels": {}, "picks": [{"id": cid, "label": None} for cid in top[:N_PICKS]]}
+    curated.setdefault("labels", {})
     (out / "curated.json").write_text(json.dumps(curated, indent=2))
-    n_labels = len(curated.get("labels", {})) or sum(1 for p in curated["picks"] if p.get("label"))
-    logger.info(f"curated → {n_labels} labels, {len(curated['picks'])} picks   cum {time.time()-t0:.1f}s")
+    logger.info(f"curated → {len(curated['labels'])} labels, "
+                f"{len(curated['picks'])} picks   cum {time.time()-t0:.1f}s")
 
     if args.repoint:
         repoint_data_js(name)
     else:
         logger.info(f"to activate: edit frontend/src/lib/data.js → NAME = \"{name}\"")
     logger.info(f"done   total {time.time()-t0:.1f}s")
-
-
-def sys_exit(msg: str):
-    import sys
-    sys.exit(msg)
 
 
 if __name__ == "__main__":

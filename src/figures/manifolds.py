@@ -15,7 +15,6 @@ the production checkpoint's render once it's been generated with ``+limit=N``.
 import json
 import pathlib
 
-import numpy as np
 import plotly.graph_objects as go
 import polars as pl
 from plotly.subplots import make_subplots
@@ -38,13 +37,14 @@ def compute() -> dict:
     out: dict = {"ids": ids}
     for cid in ids:
         df = pl.read_ipc(SOURCE / f"composite_{cid:05d}.feather")
-        # x, y, z stored as int16 in [-32767, 32767]; map to floats in roughly [-1, 1].
-        out[f"c{cid}"] = pl.DataFrame({
-            "x": df["x"].to_numpy().astype(np.float32) / 32767.0,
-            "y": df["y"].to_numpy().astype(np.float32) / 32767.0,
-            "z": df["z"].to_numpy().astype(np.float32) / 32767.0,
-            "intensity": df["intensity"].to_numpy().astype(np.float32) / 255.0,
-        })
+        # x, y, z stored as int16 in [-32767, 32767]; intensity as uint8 in [0, 255].
+        # Cast natively in polars; downstream plotly accepts polars Series.
+        out[f"c{cid}"] = df.select(
+            (pl.col("x").cast(pl.Float32) / 32767.0).alias("x"),
+            (pl.col("y").cast(pl.Float32) / 32767.0).alias("y"),
+            (pl.col("z").cast(pl.Float32) / 32767.0).alias("z"),
+            (pl.col("intensity").cast(pl.Float32) / 255.0).alias("intensity"),
+        )
     return out
 
 
@@ -61,14 +61,13 @@ def render(data: dict):
         row, col = i // 2 + 1, i % 2 + 1
         fig.add_trace(go.Scatter3d(
             x=df["x"], y=df["y"], z=df["z"], mode="markers",
-            marker=dict(size=2, color=df["intensity"].to_list(),
+            marker=dict(size=2, color=df["intensity"],
                         colorscale=SEQUENTIAL, opacity=0.65, showscale=False),
             hoverinfo="skip", showlegend=False,
         ), row=row, col=col)
 
     for i in range(N_PANELS):
-        scene = "scene" if i == 0 else f"scene{i + 1}"
-        fig.update_layout(**{scene: dict(
+        fig.update_layout(**{f"scene{i + 1}": dict(
             xaxis=dict(visible=False), yaxis=dict(visible=False), zaxis=dict(visible=False),
             aspectmode="data", camera=dict(eye=dict(x=1.3, y=1.3, z=0.9)),
         )})

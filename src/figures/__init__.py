@@ -13,3 +13,9 @@ dict entry, format chosen by value type — see :mod:`figures._cache`)
 and writes the rendered figure to ``artifacts/figures/<name>.pdf``. Subsequent
 runs hit the cache and re-render in seconds.
 """
+import pkgutil
+
+
+def discover() -> list[str]:
+    """Public figure modules — every ``figures/<name>.py`` whose name doesn't start with ``_``."""
+    return sorted(m.name for m in pkgutil.iter_modules(__path__) if not m.name.startswith("_"))

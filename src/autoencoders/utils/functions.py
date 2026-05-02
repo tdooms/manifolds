@@ -1,5 +1,3 @@
-from itertools import product
-
 import torch
 from jaxtyping import Float
 from torch import Tensor
@@ -9,7 +7,7 @@ def density(x: Float[Tensor, "... x"], dim: int = -1):
     """Hoyer density along ``dim``: 1 = dense (uniform), 0 = sparse (one-hot). L2 clamp keeps
     all-zero features at 0 instead of NaN.
     """
-    size = x.size(dim) if isinstance(dim, int) else product(x.size(d) for d in dim)
+    size = x.size(dim)
     return (x.norm(p=1, dim=dim) / x.norm(p=2, dim=dim).clamp_min(1e-10) - 1.0) / (size**0.5 - 1.0)
 
 

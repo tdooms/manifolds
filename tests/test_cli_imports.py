@@ -1,13 +1,27 @@
-"""Smoke test: every CLI module imports cleanly.
+"""Smoke test every registered CLI: import + run with ``--help`` to catch
+arg-parse / signature regressions before the user does.
 
-Catches "consumer references a dropped API" before it ships — without this,
-a typo in `extract.py` only surfaces when the user runs `uv run extract`.
+The list mirrors ``[project.scripts]`` in ``pyproject.toml``.
 """
 import importlib
+import subprocess
+import sys
 
 import pytest
 
+CLIS = ("train", "extract", "prepare", "plot", "dashboard", "refine")
 
-@pytest.mark.parametrize("name", ["cli.extract", "cli.plot", "cli.render", "cli.train"])
+
+@pytest.mark.parametrize("name", CLIS)
 def test_module_imports(name):
-    importlib.import_module(name)
+    importlib.import_module(f"cli.{name}")
+
+
+@pytest.mark.parametrize("name", ("prepare", "plot", "dashboard"))
+def test_help_runs(name):
+    """argparse-based CLIs respond to ``--help`` without touching weights or GPU.
+    Hydra-based ones (train, extract, refine) are excluded — Hydra's ``--help``
+    prints the resolved config which loads model deps."""
+    r = subprocess.run([sys.executable, "-m", f"cli.{name}", "--help"],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, f"{name} --help failed: {r.stderr}"

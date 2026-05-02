@@ -136,9 +136,6 @@ def refine(path: Path) -> list[dict]:
         except subprocess.TimeoutExpired as e:
             log.append({"cycle": n, "error": f"timeout: {e}"})
             break
-        except Exception as e:
-            log.append({"cycle": n, "error": f"{type(e).__name__}: {e}"})
-            break
         log.append({"cycle": n, "ts": datetime.now(UTC).isoformat(), **r})
         score = r["rate"]["score"]
         n_cuts = len(r["rate"]["cuts"])
