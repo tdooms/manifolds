@@ -1,20 +1,14 @@
-"""Run a figure module's ``compute()`` and write the result to ``artifacts/figures/cache/<name>``.
+"""Run a figure's GPU-side ``prepare(cache_dir)`` step. Each figure module owns the
+filenames it writes; this CLI just dispatches.
 
-This is the GPU-side half of the figure pipeline. The cache directory is the strict
-data bottleneck: ``prepare`` writes it, ``plot`` reads it. Re-running ``prepare`` is
-the only thing that touches the GPU; ``plot`` is pure-render and reproducible from
-cache alone.
-
-    uv run prepare --list           # enumerate available figures
-    uv run prepare similarity        # (re)compute the similarity panel data
-    uv run prepare manifolds circles # multiple at once
+    uv run prepare --list
+    uv run prepare similarity
+    uv run prepare similarity layers pareto
 """
 import argparse
 import importlib
 
 import figures
-from cli.plot import CACHE  # single source of truth for paths
-from figures import _cache
 
 
 def main() -> None:
@@ -25,13 +19,13 @@ def main() -> None:
     args = p.parse_args()
 
     if args.list or not args.names:
-        print("\n".join(figures.discover()))
+        print("\n".join(figures.FIGURES))
         return
 
     for name in args.names:
         mod = importlib.import_module(f"figures.{name}")
-        cache_dir = CACHE / name
-        _cache.save(mod.compute(), cache_dir)
+        cache_dir = figures.CACHE / name
+        mod.prepare(cache_dir)
         print(f"prepared {cache_dir}")
 
 

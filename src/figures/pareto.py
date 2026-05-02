@@ -5,76 +5,54 @@ read off ``train/mse`` and ``train/hoyer``. Three curves: identity (vanilla, no 
 sparse (mixed kind, sparsifier on), dense (mixed kind, sparsifier off). Lower-left is
 better: sparser activations *and* lower recon error.
 
-Mixed pulls the 2×-trained ``hsweep2x`` checkpoints; identity (=vanilla) and dense
-use the standard 1024-step ``hsweep`` checkpoints.
+Mixed pulls the 2×-trained ``hsweep2x`` checkpoints; identity (=vanilla) and dense use
+the standard ``hsweep`` checkpoints.
 """
+import pathlib
+
 import plotly.graph_objects as go
 import polars as pl
 import torch
 from torch.backends import opt_einsum
 
-from autoencoders import WEIGHTS
-from autoencoders.base import Config
-from figures._constants import COLORS, DISPLAY_NAMES, GRID, style
-from figures._eval import MODEL_NAME, get_eval_batch, load_ae
+from autoencoders import Autoencoder
+from autoencoders.paths import base_name, cache_path
+from autoencoders.utils import Cache
+from figures import EVAL_TOKENS, HOOK, LAYER, MODEL_NAME
+from figures.theme import COLORS, DISPLAY_NAMES, HOYERS
 
 opt_einsum.strategy = "auto-hq"
 
-HOYERS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
+KINDS = (("vanilla", 2, "hsweep"), ("mixed", 8, "hsweep2x"), ("dense", 8, "hsweep"))
 
 
-@torch.no_grad()
-def _eval(ae, acts) -> tuple[float, float]:
-    _, m = ae.loss_fn(acts, torch.zeros((), device="cuda"))
-    return float(m["train/mse"]), float(m["train/hoyer"])
-
-
-def _exists(*, kind: str, bottleneck: int, hoyer: float, tag: str) -> bool:
-    name = Config(kind=kind, layer=18, expansion=16, bottleneck=bottleneck,
-                  hoyer=hoyer, tags=(tag,)).name
-    return (WEIGHTS / MODEL_NAME.lower().split("/")[-1] / name / "model.safetensors").exists()
-
-
-def compute() -> dict:
-    acts = get_eval_batch()
-    out: dict = {}
-    for kind, bottleneck, tag in (
-        ("vanilla", 2, "hsweep"),
-        ("mixed",   8, "hsweep2x"),
-        ("dense",   8, "hsweep"),
-    ):
+def prepare(cache_dir: pathlib.Path) -> None:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    acts, *_ = next(iter(Cache(cache_path(base_name(MODEL_NAME), LAYER, HOOK),
+                               batch_size=EVAL_TOKENS, model_name=MODEL_NAME, layer=LAYER, hook=HOOK)))
+    acts = acts.cuda().bfloat16()
+    for kind, bottleneck, tag in KINDS:
         rows = []
         for h in HOYERS:
-            if not _exists(kind=kind, bottleneck=bottleneck, hoyer=h, tag=tag):
-                continue
-            ae = load_ae(kind=kind, expansion=16, bottleneck=bottleneck, hoyer=h, tag=tag)
-            mse, hoyer_d = _eval(ae, acts)
-            rows.append({"alpha": h, "mse": mse, "hoyer": hoyer_d})
-        if rows:
-            out[kind] = pl.DataFrame(rows)
-    return out
+            ae = Autoencoder.load(MODEL_NAME, kind, layer=LAYER, expansion=16, bottleneck=bottleneck,
+                                  hoyer=h, tags=(tag,)).cuda().bfloat16()
+            ae.canonicalize()
+            with torch.no_grad():
+                _, m = ae.loss_fn(acts, torch.zeros((), device="cuda"))
+            rows.append({"alpha": h, "mse": float(m["train/mse"]), "hoyer": float(m["train/hoyer"])})
+        pl.DataFrame(rows).write_ipc(cache_dir / f"{kind}.feather")
 
 
-def render(data: dict):
+def plot(cache_dir: pathlib.Path) -> go.Figure:
     fig = go.Figure()
-    text_positions = {"vanilla": "top left", "mixed": "top right", "dense": "bottom left"}
-    for kind in ("dense", "mixed", "vanilla"):
-        if kind not in data:
-            continue
-        df = data[kind].sort("alpha")
-        fig.add_trace(go.Scatter(
-            x=df["hoyer"], y=df["mse"],
-            mode="lines+markers+text",
-            name=f"<b>{DISPLAY_NAMES[kind]}</b>",
-            line=dict(color=COLORS[kind], width=2),
-            marker=dict(size=8, color=COLORS[kind]),
-            text=[f"α={a:g}" for a in df["alpha"]],
-            textposition=text_positions[kind],
-            textfont=dict(size=9, color=COLORS[kind]),
-        ))
-    fig.update_xaxes(title="<b>Hoyer density</b>  (←  sparser   denser  →)",
-                     gridcolor=GRID, range=[0, 0.81])
-    fig.update_yaxes(title="<b>NMSE</b>", gridcolor=GRID)
-    fig.update_layout(legend=dict(orientation="h", yanchor="bottom", y=1.02,
-                                  xanchor="center", x=0.5))
-    return style(fig, width=720, height=480, showlegend=True)
+    for kind, *_ in KINDS:
+        df = pl.read_ipc(cache_dir / f"{kind}.feather").sort("alpha")
+        fig.add_scatter(x=df["hoyer"], y=df["mse"], mode="lines+markers",
+                        name=f"<b>{DISPLAY_NAMES[kind]}</b>",
+                        line=dict(color=COLORS[kind], width=2),
+                        marker=dict(size=8, color=COLORS[kind]))
+    fig.update_xaxes(title="<b>Hoyer density</b>  (←  sparser   denser  →)", range=[0, 0.81])
+    fig.update_yaxes(title="<b>NMSE</b>")
+    return fig.update_layout(width=720, height=480, showlegend=True,
+                             legend=dict(orientation="h", yanchor="bottom", y=1.02,
+                                         xanchor="center", x=0.5))

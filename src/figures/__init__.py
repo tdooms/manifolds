@@ -1,21 +1,27 @@
 """Two-stage figure pipeline.
 
-Each figure module under ``figures`` exports two functions::
+Each figure module exports::
 
-    def compute() -> dict:                      # potentially slow (loads models, sweeps, ...)
-        ...
-    def render(data: dict) -> plotly.Figure:    # cheap; pure transformation of cached data
-        ...
+    def prepare(cache_dir: pathlib.Path) -> None:    # GPU; writes files
+    def plot(cache_dir: pathlib.Path) -> go.Figure:  # GPU-free; reads files
 
-The :mod:`cli.plot` driver wires these together: the first run
-caches ``compute()``'s output under ``artifacts/cache/<name>/`` (one file per
-dict entry, format chosen by value type — see :mod:`figures._cache`)
-and writes the rendered figure to ``artifacts/figures/<name>.pdf``. Subsequent
-runs hit the cache and re-render in seconds.
+``cli/prepare.py`` runs ``prepare`` and ``cli/plot.py`` runs ``plot`` and writes
+``<name>.{pdf,png}`` per :data:`FORMATS`. Importing this package registers the
+``paper`` plotly template as the default — every figure inherits.
 """
-import pkgutil
+import pathlib
 
+from figures import theme as _theme
 
-def discover() -> list[str]:
-    """Public figure modules — every ``figures/<name>.py`` whose name doesn't start with ``_``."""
-    return sorted(m.name for m in pkgutil.iter_modules(__path__) if not m.name.startswith("_"))
+_ = _theme  # importing theme registers the plotly template as the default
+
+FIGS = pathlib.Path("artifacts/figures")
+CACHE = FIGS / "cache"
+FORMATS = ("pdf", "png")
+FIGURES = ("feature", "layers", "pareto", "similarity")                     # drives `--list`
+
+# Eval rig — single source of truth, every figure imports as needed.
+MODEL_NAME = "Qwen/Qwen3.5-0.8B"
+LAYER = 18
+HOOK = "mlp"
+EVAL_TOKENS = 8192                                                          # one full training batch (32 × 256)

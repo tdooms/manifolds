@@ -1,163 +1,110 @@
 """Cross-α similarity heatmaps. Both metrics use the per-composite cross-Gram
 ``F[k,k'] = ⟨B_k_a, B_k'_b⟩_F`` (one quimb contraction; see analysis.similarity.cross).
 
-* **Frobenius**: ``2·‖F_ab‖_F / (‖F_aa‖_F + ‖F_bb‖_F)`` — Hilbert–Schmidt-norm cosine
-  of the cross-Gram. Permutation-invariant (no alignment needed) and avoids the linear
-  cancellation that kills the summed-operator variant when composites are signed.
-* **Hungarian** (paper, per-feature): composites pre-aligned via one-to-one bipartite
-  matching on the cross-Gram, restricted to the top-K composites by norm.
-  Numerator ``2·Σ_k F_ab[k, π*(k)]`` (matched entries don't cancel — π* picks them
-  by sign), denominator ``Σ_k ‖B_k‖²_F + Σ_k ‖B'_k‖²_F`` over the same top-K subset.
+* **Frobenius**: ``2·‖F_ab‖_F / (‖F_aa‖_F + ‖F_bb‖_F)`` — Hilbert-Schmidt cosine.
+  Permutation-invariant; avoids the linear cancellation that kills the summed-operator
+  variant when composites are signed.
+* **Hungarian**: composites pre-aligned via one-to-one bipartite matching on the
+  cross-Gram, restricted to the top-K composites by norm.
+
+Layout: 4 columns × 2 rows. The first three columns are per-kind α-sweeps (12×12,
+init + 11 α). The fourth column compares the three kinds head-to-head at α=0.3
+(3×3, in-cell values, x-tick kind labels). Each column has its own white→colour
+gradient — dense red, sparse purple, identity blue, cross-kind teal.
 """
-from itertools import combinations
+import pathlib
+from itertools import product
 
 import plotly.graph_objects as go
-import torch
 from plotly.subplots import make_subplots
-from scipy.optimize import linear_sum_assignment
-from tqdm import tqdm
+from safetensors.torch import load_file, save_file
 
-from analysis.similarity import cross
-from autoencoders import WEIGHTS
-from autoencoders.base import Config
-from figures._constants import COLORS, DISPLAY_NAMES, GRID, style
-from figures._eval import MODEL_NAME, load_ae
+from analysis.similarity import pairwise
+from autoencoders import Autoencoder
+from figures import MODEL_NAME
+from figures.theme import COLORS, DISPLAY_NAMES, HOYERS
 
-# Per-kind colorscales: white → kind-color. Each panel gets its own to disambiguate
-# vanilla / mixed / dense at a glance and drop the redundant colorbar.
-_KIND_PALETTE = {kind: [(0.0, "#F5F7FA"), (1.0, COLORS[kind])]
-                 for kind in ("vanilla", "mixed", "dense")}
-
-HOYERS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
-TOPK = 1024                                                                 # restrict Hungarian (O(K³)) to the strongest composites
+SWEEPS = (("dense", 8, "hsweep"), ("mixed", 8, "hsweep2x"), ("vanilla", 2, "hsweep"))
+CROSS_LABELS = ("dense", "sparse", "identity")                              # column-4 ordering matches SWEEPS
+CROSS_ALPHA = 0.3
+PALETTES = {kind: [(0.0, "#F5F7FA"), (1.0, COLORS[kind])]                   # white → kind colour per column
+            for kind in ("dense", "mixed", "vanilla")}
+PALETTES["cross"] = [(0.0, "#F5F7FA"), (1.0, "#7A7A7A")]                    # cross: dark gray (matches topk)
 
 
-@torch.no_grad()
-def _matrices(aes) -> tuple[torch.Tensor, torch.Tensor]:
-    """(frob, hung) similarity matrices. One cross-Gram per pair.
-
-    Frobenius: ``2‖F_ab‖_F / (‖F_aa‖_F + ‖F_bb‖_F)`` — Hilbert–Schmidt cosine,
-    permutation-invariant, no signed-cancellation.
-    Hungarian: paper-style on the top-K subset by composite norm (linear_sum_assignment
-    is O(K³); restricting to active composites keeps it tractable)."""
-    n = len(aes)
-    self_hs, self_tr_top, tops = [], [], []
-    for ae in tqdm(aes, desc="self"):
-        s = cross(ae, ae, ma="a", mb="a2").float()
-        self_hs.append(s.norm().item())                                     # ‖F_aa‖_F (Hilbert–Schmidt)
-        diag = s.diag()
-        top = diag.argsort(descending=True)[:TOPK]
-        self_tr_top.append(diag[top].sum().item())                          # tr(F_aa) on top-K
-        tops.append(top)
-        del s, diag
-    torch.cuda.empty_cache()
-    self_hs = torch.tensor(self_hs)
-    self_tr_top = torch.tensor(self_tr_top)
-
-    frob, hung = torch.eye(n), torch.eye(n)
-    for i, j in tqdm(list(combinations(range(n), 2)), desc="cross"):
-        f = cross(aes[i], aes[j]).float()
-        frob[i, j] = frob[j, i] = 2 * f.norm() / (self_hs[i] + self_hs[j])
-        sub = f[tops[i]][:, tops[j]].cpu().numpy()
-        row, col = linear_sum_assignment(sub, maximize=True)
-        hung[i, j] = hung[j, i] = 2 * sub[row, col].sum() / (self_tr_top[i] + self_tr_top[j])
-    return frob, hung
-
-
-def _exists(*, kind: str, bottleneck: int, hoyer: float, tag: str) -> bool:
-    name = Config(kind=kind, layer=18, expansion=16, bottleneck=bottleneck,
-                  hoyer=hoyer, tags=(tag,)).name
-    return (WEIGHTS / MODEL_NAME.lower().split("/")[-1] / name / "model.safetensors").exists()
-
-
-def _load_kind(kind: str, bottleneck: int) -> tuple[list, list]:
-    # Mixed gets the 2× (2048-step) checkpoints; vanilla saturates at 1024 steps so
-    # uses the original `hsweep` tag.
-    tag = "hsweep2x" if kind == "mixed" else "hsweep"
-    aes, alphas = [], []
-    for h in HOYERS:
-        if not _exists(kind=kind, bottleneck=bottleneck, hoyer=h, tag=tag):
-            continue
-        aes.append(load_ae(kind=kind, expansion=16, bottleneck=bottleneck, hoyer=h, tag=tag))
-        alphas.append(f"{h:g}")
-    # Uninit baseline: instantiate fresh with the same Config as the first trained AE,
-    # match device/dtype. Prepended at index 0 → α-strip ["init", 0.0, 0.1, …, 1.0].
-    proto = aes[0]
-    fresh = type(proto)(proto.config).to(proto.left.weight.device,
-                                          dtype=proto.left.weight.dtype)
-    return [fresh, *aes], ["init", *alphas]
-
-
-def compute() -> dict:
-    out = {}
-    for kind, b in (("vanilla", 2), ("mixed", 8), ("dense", 8)):
-        aes, alphas = _load_kind(kind, b)
-        out[f"{kind}_alphas"] = alphas
-        out[f"{kind}_tensor"], out[f"{kind}_hung"] = _matrices(aes)
+def prepare(cache_dir: pathlib.Path) -> None:
+    """Per-kind safetensors files keep partial re-runs cheap — a bug in one kind's
+    matrices doesn't force re-computing the others. Crashes if any α checkpoint is
+    missing; the figure depends on the full sweep."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    for kind, bottleneck, tag in SWEEPS:
+        aes = [Autoencoder.load(MODEL_NAME, kind, layer=18, expansion=16, bottleneck=bottleneck,
+                                hoyer=h, tags=(tag,)).cuda().bfloat16() for h in HOYERS]
         for ae in aes:
-            del ae
-        torch.cuda.empty_cache()
-    return out
+            ae.canonicalize()
+        proto = aes[0]
+        uninit = type(proto)(proto.config).to(**proto._like())
+        uninit.canonicalize()                                               # gauge-match the trained AEs
+        frob, hung = pairwise([uninit, *aes])
+        save_file({"frobenius": frob, "hungarian": hung}, cache_dir / f"{kind}.safetensors")
+    cross_aes = [Autoencoder.load(MODEL_NAME, k, layer=18, expansion=16, bottleneck=b,
+                                  hoyer=CROSS_ALPHA, tags=(t,)).cuda().bfloat16() for k, b, t in SWEEPS]
+    for ae in cross_aes:
+        ae.canonicalize()
+    frob, hung = pairwise(cross_aes)
+    save_file({"frobenius": frob, "hungarian": hung}, cache_dir / "cross.safetensors")
 
 
-def _heat(z, alphas, *, kind: str):
-    return go.Heatmap(
-        z=z, x=alphas, y=alphas,
-        colorscale=_KIND_PALETTE[kind], zmin=0.0, zmax=1.0, showscale=False,
-        hovertemplate="α=%{x} ↔ α=%{y}<br>sim=%{z:.3f}<extra></extra>",
-    )
+def plot(cache_dir: pathlib.Path) -> go.Figure:
+    metrics = ("frobenius", "hungarian")
+    sweep = {k: load_file(cache_dir / f"{k}.safetensors") for k, *_ in SWEEPS}
+    cross_z = load_file(cache_dir / "cross.safetensors")
 
+    titles = []                                                             # row-major: r1c1..r1c4, r2c1..r2c4
+    for metric in metrics:
+        for kind in (*[s[0] for s in SWEEPS], "cross"):
+            z = cross_z[metric] if kind == "cross" else sweep[kind][metric]
+            block = z if kind == "cross" else z[1:, 1:]                     # α-sweep: skip uninit row/col
+            n = block.shape[0]
+            pct = 100 * float(block.sum() - block.trace()) / (n * n - n)
+            name = "Cross" if kind == "cross" else DISPLAY_NAMES[kind].capitalize()
+            label = "Frobenius" if metric == "frobenius" else "Hungarian"
+            titles.append(f"<b>{name} · {label}</b>"
+                          f"<br><span style='font-size:11px;color:#666'>⟨off-diag⟩ = {pct:.0f}%</span>")
 
-def _off_diag_mean(z) -> float:
-    """Mean over the trained-block off-diagonal: skip uninit row/col (index 0) and the
-    self-similarity diagonal."""
-    trained = z[1:, 1:]
-    n = trained.shape[0]
-    return float((trained.sum() - trained.diagonal().sum()) / (n * n - n))
+    fig = make_subplots(rows=2, cols=4, subplot_titles=titles,
+                        horizontal_spacing=0.04, vertical_spacing=0.10)
 
+    for (c, (kind, *_)), (r, metric) in product(enumerate(SWEEPS, 1), enumerate(metrics, 1)):
+        # No categorical x/y labels — that would force a category axis and override the
+        # ``tickvals=[0,1,11]`` random/dense/sparse anchors below.
+        fig.add_heatmap(z=sweep[kind][metric].numpy(), colorscale=PALETTES[kind],
+                        zmin=0, zmax=1, showscale=False, row=r, col=c)
+    for r, metric in enumerate(metrics, 1):                                 # cross-kind, column 4: in-cell values
+        fig.add_heatmap(z=cross_z[metric].numpy(), x=CROSS_LABELS, y=CROSS_LABELS,
+                        colorscale=PALETTES["cross"], zmin=0, zmax=1, showscale=False,
+                        texttemplate="%{z:.2f}", textfont=dict(size=11, color="#282828"),
+                        row=r, col=4)
 
-def render(data: dict):
-    # 2 rows (metric: Frobenius, Hungarian) × n_kinds cols. Per-cell multi-line title
-    # carries the kind+metric label and the off-diag mean — no column_titles / row_titles.
-    kinds = [k for k in ("dense", "mixed", "vanilla") if f"{k}_tensor" in data]
-    n_kinds = len(kinds)
-    cells = [(kind, metric, r, c)
-             for r, metric in enumerate(("tensor", "hung"), start=1)
-             for c, kind in enumerate(kinds, start=1)]
-    titles = [
-        f"<b>{DISPLAY_NAMES[kind].capitalize()} · "
-        f"{'Frobenius' if metric == 'tensor' else 'Hungarian'}</b>"
-        f"<br><span style='font-size:11px;color:#666'>"
-        f"⟨off-diag⟩ = {100 * _off_diag_mean(data[f'{kind}_{metric}'].cpu().numpy()):.0f}%</span>"
-        for kind, metric, _, _ in cells
-    ]
-    fig = make_subplots(rows=2, cols=n_kinds,
-                        horizontal_spacing=0.04, vertical_spacing=0.04,
-                        subplot_titles=titles)
+    fig.update_xaxes(showticklabels=False, ticks="", constrain="domain")
+    for r, c in product((1, 2), range(1, 5)):
+        fig.update_yaxes(scaleanchor=f"x{(r - 1) * 4 + c}", scaleratio=1, constrain="domain",
+                         autorange="reversed", showticklabels=False, ticks="", row=r, col=c)
+    # Bottom-row x-tick labels: cross shows kind names; α-sweep cols anchor the α-range
+    # with three semantic labels (random init, dense at α=0, sparse at α=1).
+    fig.update_xaxes(showticklabels=True, ticks="outside",
+                     tickfont=dict(size=10, color="#444"), row=2, col=4)
+    # Bottom-row α-sweep cols: a "random" tick at cell 0 plus an x-axis title that
+    # plotly auto-positions below the tick labels. Both auto-fit in the bottom margin.
+    for c in range(1, 4):
+        fig.update_xaxes(showticklabels=True, ticks="outside", tickmode="array",
+                         tickvals=[0], ticktext=["random"],
+                         tickfont=dict(size=10, color="#444"),
+                         title=dict(text="←  dense   sparse  →",
+                                    font=dict(size=10, color="#666"), standoff=12),
+                         row=2, col=c)
+    # Subplot titles: 13pt at plotly default position.
+    for ann in fig.layout.annotations:
+        ann.font = dict(size=13, color="#282828", weight=500)
 
-    arrow_font = dict(size=10, color="#666", weight=400)
-    for kind, metric, r, c in cells:
-        z = data[f"{kind}_{metric}"].cpu().numpy()
-        n = z.shape[0]                                                      # 12 (1 uninit + 11 α)
-        ax = (r - 1) * n_kinds + c                                          # plotly axis index, row-major
-        fig.add_trace(_heat(z, data[f"{kind}_alphas"], kind=kind), row=r, col=c)
-        fig.update_xaxes(title=None, row=r, col=c, gridcolor=GRID,
-                         showticklabels=False, ticks="", showline=False, constrain="domain")
-        fig.update_yaxes(title=dict(text="(←  sparser   denser  →)" if c == 1 else "",
-                                    font=arrow_font),
-                         row=r, col=c, gridcolor=GRID, autorange="reversed",
-                         showticklabels=False, ticks="", showline=False,
-                         scaleanchor=f"x{ax}", scaleratio=1, constrain="domain")
-        sep = dict(color="#282828", width=2)
-        fig.add_shape(type="line", xref=f"x{ax}", yref=f"y{ax}",
-                      x0=0.5, x1=0.5, y0=-0.5, y1=n - 0.5, line=sep)
-        fig.add_shape(type="line", xref=f"x{ax}", yref=f"y{ax}",
-                      x0=-0.5, x1=n - 0.5, y0=0.5, y1=0.5, line=sep)
-
-    for ann in fig["layout"]["annotations"]:
-        ann["font"] = dict(size=13, color="#282828", weight=500)            # main title -1pt; <span> overrides for subtitle
-        ann["y"] = ann["y"] - 0.022                                         # off-diag subtitle needs ~3px clearance above heatmap top
-    width = 240 * n_kinds
-    fig = style(fig, width=width, height=510)
-    fig.update_layout(margin=dict(t=30, b=0, l=10, r=10))                   # zero-bottom; top tall enough to clear cap-height + breathing
-    return fig
+    return fig.update_layout(width=240 * 4, height=560, margin=dict(t=46, b=10, l=22, r=10))
