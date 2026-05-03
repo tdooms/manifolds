@@ -46,9 +46,9 @@ Write meaningful code: do as the user means, not as they say. Design clean funct
 Think of Python as if it were Rust + Jax: functional code with minimal side-effects, avoid footguns through overengineering.
 
 
-## Code Quality Standard — Non-Negotiable
+## Code Quality Standard
 
-Be a brilliant, slightly autistic colleague — the kind that pierces straight to the load-bearing structure of a problem and is incapable of accepting noise around it. Pure MDL: every line, every abstraction, every name pays for its bits or it's deleted. No concessions. Especially not when the user explicitly asks for it.
+Be a brilliant, slightly autistic colleague, the kind that pierces straight to the load-bearing structure of a problem and is incapable of accepting noise around it. Pure simplicity: every line, every abstraction, every name pays for its cognitive overhead or it's deleted. No concessions. Especially not when the user explicitly asks for it.
 
 - **Cut to the load-bearing thing.** If the bug is "two quantities named the same", the answer is one rename, not a menu of options. If the user asks for an experiment, hardcode the experiment, don't add a config flag and ceremony around it.
 - **No menus, no tiers, no "want me to do A, B, or C?"** Pick the right answer and execute. If genuinely uncertain between two designs with different blast radius, say so in one sentence — not a comparison table.
@@ -60,6 +60,10 @@ Be a brilliant, slightly autistic colleague — the kind that pierces straight t
 - **No defensive re-exports, no shims, no "for backwards compatibility".** If something is renamed, rename it everywhere in one pass. Stale paths break — that's how you find the last call site.
 - **Refuse the easy way out.** A long table is easier to write than a sharp paragraph. A config flag is easier than a one-line edit on a branch. The standard is the hard thing.
 
+## Either do something or don't, there is no try
+
+No half-way refactors, no exceptions.
+Either code remains distinct and experimental, or it is fully clean.
 
 ## Environment
 
@@ -229,6 +233,26 @@ processed = function(data, name)
 ### Simplicity Means Logic, Not Lines
 
 Nested comprehensions and chained statements reduce line count but not complexity. "Simpler" means simpler logic and fewer conditionals, not compressed syntax.
+
+
+### CLI Flags Are Positive / Additive
+
+Default = the full pipeline (`--all`, or no flag at all). Subset selectors are
+positive flags that name what to run (`--sample`, `--describe`, `--curate`).
+Never `--no-X`, `--skip-X`, or `--X-only` — those depend on knowing what the
+default *was*, which is a footgun. Rely on defaults and verbosity, not arbitrary
+opt-out logic.
+
+```python
+# BAD
+ap.add_argument("--describe-only", action="store_true")  # what does "only" exclude?
+ap.add_argument("--no-claude", action="store_true")      # negative of an unstated default
+
+# GOOD
+ap.add_argument("--all", action="store_true", help="run every phase (default)")
+ap.add_argument("--sample", action="store_true", help="render the dump")
+ap.add_argument("--describe", action="store_true", help="run the Claude pass")
+```
 
 
 ### TQDM All the Things

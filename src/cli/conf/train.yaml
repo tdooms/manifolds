@@ -12,8 +12,8 @@ hook: mlp                 # 'layer' (residual stream input) or 'mlp' (mlp input)
 activations: null
 
 autoencoder:
-  kind: vanilla
-  d_hidden: null          # absolute hidden dim — Composite-only (mixed/dense/mixed-weighted)
+  kind: identity
+  d_hidden: null          # absolute hidden dim — Composite-only (sparse/dense/sparse-weighted)
   d_latent: 8192          # absolute latent dim (all kinds)
   hoyer: 0.1              # weight on the activation Hoyer-density penalty (loss is in [0, 1])
   k: null                 # TopK SAE only: features kept per token

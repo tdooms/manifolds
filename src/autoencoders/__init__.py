@@ -12,7 +12,7 @@ from autoencoders.paths import (
 from autoencoders.primitive import Primitive
 from autoencoders.topk import TopK
 
-# Side-effect import: registers the retired ``mixed-weighted`` kind so old
+# Side-effect import: registers the retired ``sparse-weighted`` kind so old
 # checkpoints with that ``kind`` still load via ``Autoencoder.load(...)``.
 from autoencoders.experimental import composite_weighted as _composite_weighted  # noqa: F401
 

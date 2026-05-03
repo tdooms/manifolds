@@ -4,18 +4,17 @@ import torch
 
 from autoencoders import Autoencoder
 
-KINDS = ("vanilla", "mixed", "dense", "topk")
+KINDS = (
+    dict(kind="identity", d_latent=128),
+    dict(kind="sparse",   d_latent=128, d_hidden=256),
+    dict(kind="dense",    d_latent=128, d_hidden=256),
+    dict(kind="topk",     d_latent=128, k=8),
+)
 
 
-@pytest.fixture(params=KINDS, ids=lambda k: k)
+@pytest.fixture(params=KINDS, ids=lambda k: k["kind"])
 def autoencoder(request, device):
-    kind = request.param
-    kw = dict(kind=kind, d_model=64, d_latent=128, hoyer=0.1, layer=0)
-    if kind in ("mixed", "dense"):
-        kw["d_hidden"] = 256
-    if kind == "topk":
-        kw["k"] = 8
-    return Autoencoder.from_config(**kw).to(device)
+    return Autoencoder.from_config(d_model=64, hoyer=0.1, layer=0, **request.param).to(device)
 
 
 def test_forward_shape(autoencoder, acts):

@@ -20,7 +20,7 @@ def _explicit_frobenius(a, b):
 
 def test_cross_matches_explicit_self(tiny_ae):
     """``cross(a, a)[k, k']`` = explicit ``Σ_ab B_k[a,b] B_k'[a,b]``."""
-    ae = tiny_ae(kind="mixed").cuda() if torch.cuda.is_available() else tiny_ae(kind="mixed")
+    ae = tiny_ae(kind="sparse").cuda() if torch.cuda.is_available() else tiny_ae(kind="sparse")
     f_tn = cross(ae, ae, ma="a", mb="a2").double().cpu()
     f_dense = _explicit_frobenius(ae, ae).cpu()
     assert torch.allclose(f_tn, f_dense, rtol=1e-9, atol=1e-12)
@@ -28,8 +28,8 @@ def test_cross_matches_explicit_self(tiny_ae):
 
 def test_cross_symmetric_in_arguments(tiny_ae):
     """cross(a, b) = cross(b, a)ᵀ — Frobenius inner is symmetric in its operands."""
-    a = tiny_ae(kind="mixed")
-    b = tiny_ae(kind="mixed")
+    a = tiny_ae(kind="sparse")
+    b = tiny_ae(kind="sparse")
     if torch.cuda.is_available():
         a, b = a.cuda(), b.cuda()
     f_ab = cross(a, b, ma="a", mb="b").double().cpu()

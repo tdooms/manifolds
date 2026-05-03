@@ -10,13 +10,13 @@ from autoencoders.base import Config
 from autoencoders.paths import WEIGHTS
 
 
-@pytest.mark.parametrize("kind", ["vanilla", "mixed", "topk"])
+@pytest.mark.parametrize("kind", ["identity", "sparse", "topk"])
 def test_save_load_roundtrip(tmp_path, monkeypatch, device, kind):
     """Redirect WEIGHTS to tmp_path so the canonical ``WEIGHTS/<base>/<name>/`` layout lands
     under the test fixture instead of the real repo's ``_weights/``."""
     monkeypatch.setattr("autoencoders.base.WEIGHTS", tmp_path)
     kw = dict(kind=kind, d_model=32, d_latent=64, hoyer=0.1, layer=0)
-    if kind == "mixed":
+    if kind == "sparse":
         kw["d_hidden"] = 128
     if kind == "topk":
         kw["k"] = 8

@@ -4,7 +4,7 @@ Reconstruction is ``recon = Σ_k h_k B_k`` with ``B_k = Σ_j D[k,j] · l_j r_j�
 norm collapses to ``hᵀKh`` for the latent Gram ``K = D·((LLᵀ) ⊙ (RRᵀ))·Dᵀ``. We never
 materialise ``K`` — the bilinear form is evaluated tile-by-tile on ``g = h @ D``.
 
-``D`` is sparsified externally by ``Sparsifier``. Registered under both ``"mixed"``
+``D`` is sparsified externally by ``Sparsifier``. Registered under both ``"sparse"``
 (Sparsifier on) and ``"dense"`` (Sparsifier off) so the save-folder name carries the
 training-mode tag — same architecture, only the Sparsifier's behaviour differs.
 """
@@ -18,7 +18,7 @@ from torch.nn.utils.parametrize import is_parametrized
 from autoencoders.base import Autoencoder, format_hoyer
 
 
-class Composite(Autoencoder, kind="mixed", aliases=("dense",)):
+class Composite(Autoencoder, kind="sparse", aliases=("dense",)):
     def __init__(self, config) -> None:
         super().__init__(config)
         self.tiles = config.tiles

@@ -10,7 +10,7 @@ from einops import einsum
 from autoencoders.utils import Sparsifier
 
 
-@pytest.mark.parametrize("kind", ["mixed", "dense"])
+@pytest.mark.parametrize("kind", ["sparse", "dense"])
 def test_composite_invariant(kind, tiny_ae):
     """The hidden ``f = (Lx)(Rx)`` is gauge-DEPENDENT (scale by 1/s_j); the latents
     ``h = D · f`` (returned by ``forward``) absorb the inverse scale and ARE
@@ -23,7 +23,7 @@ def test_composite_invariant(kind, tiny_ae):
     assert torch.allclose(h_before, h_after, atol=1e-9)
 
 
-@pytest.mark.parametrize("kind", ["mixed", "dense"])
+@pytest.mark.parametrize("kind", ["sparse", "dense"])
 def test_loss_invariant(kind, tiny_ae):
     ae = tiny_ae(kind=kind)
     x = torch.randn(8, ae.config.d_model, dtype=torch.float64)
@@ -34,7 +34,7 @@ def test_loss_invariant(kind, tiny_ae):
     assert torch.allclose(loss_before, loss_after, atol=1e-9)
 
 
-@pytest.mark.parametrize("kind", ["mixed", "dense"])
+@pytest.mark.parametrize("kind", ["sparse", "dense"])
 def test_norms_unit_after(kind, tiny_ae):
     ae = tiny_ae(kind=kind)
     ae.canonicalize()
@@ -42,7 +42,7 @@ def test_norms_unit_after(kind, tiny_ae):
     assert torch.allclose(ae.right.weight.norm(dim=1), torch.ones(ae.config.d_hidden, dtype=torch.float64), atol=1e-9)
 
 
-@pytest.mark.parametrize("kind", ["mixed", "dense"])
+@pytest.mark.parametrize("kind", ["sparse", "dense"])
 def test_idempotent(kind, tiny_ae):
     ae = tiny_ae(kind=kind)
     ae.canonicalize()
@@ -53,7 +53,7 @@ def test_idempotent(kind, tiny_ae):
     assert torch.allclose(down1, ae.down.weight, atol=1e-12)
 
 
-@pytest.mark.parametrize("kind", ["mixed", "dense"])
+@pytest.mark.parametrize("kind", ["sparse", "dense"])
 def test_form_invariant(kind, tiny_ae):
     """B_k = Σ_j down[k,j]·(L_j R_jᵀ + R_j L_jᵀ)/2 must be unchanged."""
     ae = tiny_ae(kind=kind)
@@ -68,7 +68,7 @@ def test_form_invariant(kind, tiny_ae):
     assert torch.allclose(b_before, b_after, atol=1e-9)
 
 
-@pytest.mark.parametrize("kind", ["mixed", "dense"])
+@pytest.mark.parametrize("kind", ["sparse", "dense"])
 def test_sign_pinned(kind, tiny_ae):
     """⟨left̂_j, right̂_j⟩ ≥ 0 for every feature after canonicalize."""
     ae = tiny_ae(kind=kind)
@@ -83,7 +83,7 @@ def test_sparsifier_picks_by_canonical_d(tiny_ae):
     Construct an AE where some down entries are large but their s_j is tiny — those phantom
     features dominate top-k on |down| but should drop out under |dowñ| = |down|·s_j.
     """
-    ae = tiny_ae(kind="mixed", d_model=8, d_hidden=32, d_latent=16)
+    ae = tiny_ae(kind="sparse", d_model=8, d_hidden=32, d_latent=16)
     # Inject the phantom pattern: shrink half the left and right rows by 100×.
     with torch.no_grad():
         idx = torch.arange(ae.config.d_hidden) % 2 == 0

@@ -11,7 +11,7 @@ from torch import nn
 from autoencoders.base import Autoencoder, format_hoyer
 
 
-class Primitive(Autoencoder, kind="vanilla"):
+class Primitive(Autoencoder, kind="identity"):
     def __init__(self, config) -> None:
         super().__init__(config)
         self.tiles = config.tiles

@@ -1,12 +1,12 @@
 """Pareto frontier — reconstruction NMSE vs activation Hoyer density across the α-sweep.
 
 For each (kind, α) hsweep checkpoint, evaluate ``loss_fn`` on the fixed eval batch and
-read off ``train/mse`` and ``train/hoyer``. Three curves: identity (vanilla, no D),
-sparse (mixed kind, sparsifier on), dense (mixed kind, sparsifier off). Lower-left is
-better: sparser activations *and* lower recon error.
+read off ``train/mse`` and ``train/hoyer``. Three curves: identity (no D), sparse
+(D + sparsifier on), dense (D + sparsifier off). Lower-left is better: sparser
+activations *and* lower recon error.
 
-Mixed pulls the 2×-trained ``hsweep2x`` checkpoints; identity (=vanilla) and dense use
-the standard ``hsweep`` checkpoints.
+Sparse pulls the 2×-trained ``hsweep2x`` checkpoints; identity and dense use the
+standard ``hsweep`` checkpoints.
 """
 import pathlib
 
@@ -19,14 +19,14 @@ from autoencoders import Autoencoder
 from autoencoders.paths import base_name, cache_path
 from autoencoders.utils import Cache
 from figures import D_MODEL, EVAL_TOKENS, HOOK, LAYER, MODEL_NAME
-from figures.theme import COLORS, DISPLAY_NAMES, HOYERS
+from figures.theme import COLORS, HOYERS
 
 opt_einsum.strategy = "auto-hq"
 
 KINDS = (
-    ("vanilla", "hsweep",   dict(d_latent=D_MODEL * 16)),
-    ("mixed",   "hsweep2x", dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
-    ("dense",   "hsweep",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+    ("identity", "hsweep",   dict(d_latent=D_MODEL * 16)),
+    ("sparse",   "hsweep2x", dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+    ("dense",    "hsweep",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
 )
 
 
@@ -52,7 +52,7 @@ def plot(cache_dir: pathlib.Path) -> go.Figure:
     for kind, _tag, _dims in KINDS:
         df = pl.read_ipc(cache_dir / f"{kind}.feather").sort("alpha")
         fig.add_scatter(x=df["hoyer"], y=df["mse"], mode="lines+markers",
-                        name=f"<b>{DISPLAY_NAMES[kind]}</b>",
+                        name=f"<b>{kind}</b>",
                         line=dict(color=COLORS[kind], width=2),
                         marker=dict(size=8, color=COLORS[kind]))
     fig.update_xaxes(title="<b>Hoyer density</b>  (←  sparser   denser  →)", range=[0, 0.81])

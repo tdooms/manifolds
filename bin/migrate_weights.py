@@ -1,21 +1,24 @@
 """One-shot migration of pre-refactor checkpoint folders to the new layout.
 
-Per checkpoint folder ``<...>/<kind>-v2-<rest>``:
-    - Rename folder to ``<...>/<kind>-<rest>`` (drop the ``-v2-`` segment).
+Per checkpoint folder ``<...>/<kind>-v2-<rest>`` (or post-pass-1 ``<old-kind>-<rest>``):
+    - Rename old kind segment in folder name: ``mixed`` → ``sparse``, ``vanilla`` →
+      ``identity``, ``mixed-weighted`` → ``sparse-weighted``, ``mixed-decorr`` →
+      ``sparse-decorr``. Drop the ``-v2-`` segment if still present.
     - Rewrite ``config.json``:
-        d_hidden = d_model * expansion          # Composite (mixed/dense/mixed-weighted) only
+        d_hidden = d_model * expansion          # Composite (sparse/dense/sparse-weighted) only
         d_latent = d_model * (bottleneck if Composite else expansion)
+        kind     = renamed per the table above
         drop:    version, expansion, bottleneck, hoyer_w
-        keep:    layer, kind, d_model, hoyer, hook, tags, tiles, k, penalty
+        keep:    layer, d_model, hoyer, hook, tags, tiles, k, penalty
 
-After the rename pass, walks every ``vanilla``/``topk`` folder under ``_weights/<base>/``
+After the rename pass, walks every ``identity``/``topk`` folder under ``_weights/<base>/``
 (and ``production/``) and patches ``model.safetensors`` to include an ``offset`` tensor of
 zeros sized ``(d_latent,)``. The new uniform ``loss_fn`` reads ``self.offset`` for every
-kind; old vanilla/topk checkpoints predate the parameter so strict-load fails without it.
+kind; old identity/topk checkpoints predate the parameter so strict-load fails without it.
 
 Walks every immediate subfolder of ``_weights/<base>/`` (and ``production/``) plus
-``artifacts/manifolds/<base>/`` (also has ``production/``). Dry-run by default; pass
-``--apply`` to mutate.
+``artifacts/manifolds/<base>/`` (also has ``production/``). Idempotent — re-runs are
+no-ops. Dry-run by default; pass ``--apply`` to mutate.
 """
 import argparse
 import json
@@ -25,28 +28,69 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-COMPOSITE_KINDS = {"mixed", "dense", "mixed-weighted"}
-KNOWN_KINDS = COMPOSITE_KINDS | {"vanilla", "topk"}
-OFFSETLESS_KINDS = {"vanilla", "topk"}
+# Old → new kind names. Identity-mapped kinds (dense, topk) absent.
+KIND_RENAME = {
+    "mixed":          "sparse",
+    "vanilla":        "identity",
+    "mixed-weighted": "sparse-weighted",
+    "mixed-decorr":   "sparse-decorr",
+}
+COMPOSITE_KINDS = {"sparse", "dense", "sparse-weighted", "sparse-decorr"}
+KNOWN_KINDS = COMPOSITE_KINDS | {"identity", "topk"}                        # registered + sparse-decorr (load-only)
+OFFSETLESS_KINDS = {"identity", "topk"}
+
+
+def _rename_folder_segment(name: str) -> str:
+    """``mixed-l18-x16-...`` → ``sparse-l18-x16-...``; also drops a leading ``-v2-`` if
+    still present from a partial earlier migration. Idempotent on already-renamed folders."""
+    name = name.replace("-v2-", "-", 1)
+    for old, new in sorted(KIND_RENAME.items(), key=lambda kv: -len(kv[0])):
+        if name.startswith(old + "-"):
+            return new + name[len(old):]
+    return name
 
 
 def migrate_folder(folder: pathlib.Path, apply: bool) -> None:
     cfg_path = folder / "config.json"
     cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else None
 
-    new_name = folder.name.replace("-v2-", "-", 1)
+    new_name = _rename_folder_segment(folder.name)
     new_folder = folder.with_name(new_name)
+    name_changed = folder != new_folder
 
     if cfg is None:
-        # Manifold folder — no config.json; only rename.
-        print(f"rename: {folder.name} -> {new_name}")
-        if apply and folder != new_folder:
-            folder.rename(new_folder)
+        # Manifold folder — no config.json; rename only.
+        if name_changed:
+            if new_folder.exists():
+                print(f"skip (collision: dst exists): {folder.name} -> {new_name}")
+                return
+            print(f"rename: {folder.name} -> {new_name}")
+            if apply:
+                folder.rename(new_folder)
         return
 
-    kind = cfg["kind"]
-    if kind not in KNOWN_KINDS:
-        print(f"skip (unknown kind {kind!r}): {folder.name}")
+    old_kind = cfg["kind"]
+    new_kind = KIND_RENAME.get(old_kind, old_kind)
+
+    # Already had v1 fields stripped (post-pass-1) but may still need kind rename.
+    already_migrated = "expansion" not in cfg
+    kind_changed = old_kind != new_kind
+    if already_migrated and not name_changed and not kind_changed:
+        return
+    if already_migrated:
+        if name_changed and new_folder.exists():
+            print(f"skip (collision: dst exists): {folder.name} -> {new_name}")
+            return
+        print(f"rename: {folder.name} -> {new_name}  (kind: {old_kind!r} -> {new_kind!r})")
+        if apply:
+            cfg["kind"] = new_kind
+            cfg_path.write_text(json.dumps(cfg, indent=2))
+            if name_changed:
+                folder.rename(new_folder)
+        return
+
+    if new_kind not in KNOWN_KINDS:
+        print(f"skip (unknown kind {old_kind!r}): {folder.name}")
         return
 
     d_model = cfg["d_model"]
@@ -55,10 +99,10 @@ def migrate_folder(folder: pathlib.Path, apply: bool) -> None:
 
     new_cfg = {
         "layer": cfg["layer"],
-        "kind": kind,
+        "kind": new_kind,
         "d_model": d_model,
-        "d_hidden": d_model * expansion if kind in COMPOSITE_KINDS else None,
-        "d_latent": d_model * (bottleneck if kind in COMPOSITE_KINDS else expansion),
+        "d_hidden": d_model * expansion if new_kind in COMPOSITE_KINDS else None,
+        "d_latent": d_model * (bottleneck if new_kind in COMPOSITE_KINDS else expansion),
         "hoyer": cfg["hoyer"],
         "hook": cfg["hook"],
         "tags": cfg["tags"],
@@ -68,13 +112,25 @@ def migrate_folder(folder: pathlib.Path, apply: bool) -> None:
     }
 
     print(f"rename: {folder.name} -> {new_name}")
-    print(f"  config: d_hidden={new_cfg['d_hidden']}, d_latent={new_cfg['d_latent']}  "
-          f"(was expansion={expansion}, bottleneck={bottleneck})")
+    print(f"  config: kind={new_kind!r}, d_hidden={new_cfg['d_hidden']}, "
+          f"d_latent={new_cfg['d_latent']}")
 
     if apply:
         cfg_path.write_text(json.dumps(new_cfg, indent=2))
-        if folder != new_folder:
+        if name_changed:
             folder.rename(new_folder)
+
+
+def _is_candidate(folder: pathlib.Path) -> bool:
+    """A folder is a migration candidate if its name still uses an old kind prefix or
+    legacy ``-v2-`` segment, OR its config.json still carries an old kind."""
+    name = folder.name
+    if "-v2-" in name or any(name.startswith(old + "-") for old in KIND_RENAME):
+        return True
+    cfg_path = folder / "config.json"
+    if cfg_path.exists():
+        return json.loads(cfg_path.read_text()).get("kind") in KIND_RENAME
+    return False
 
 
 def walk(root: pathlib.Path, apply: bool) -> None:
@@ -89,9 +145,9 @@ def walk(root: pathlib.Path, apply: bool) -> None:
                 continue
             if child.name == "production":
                 for grand in sorted(child.iterdir()):
-                    if grand.is_dir() and "-v2-" in grand.name:
+                    if grand.is_dir() and _is_candidate(grand):
                         migrate_folder(grand, apply)
-            elif "-v2-" in child.name:
+            elif _is_candidate(child):
                 migrate_folder(child, apply)
 
 
@@ -134,7 +190,7 @@ def main():
     repo = pathlib.Path(__file__).resolve().parents[1]
     walk(repo / "_weights", args.apply)
     walk(repo / "artifacts" / "manifolds", args.apply)
-    print("\noffset injection (vanilla/topk):")
+    print("\noffset injection (identity/topk):")
     walk_offsets(repo / "_weights", args.apply)
 
     if not args.apply:

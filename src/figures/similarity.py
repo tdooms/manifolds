@@ -22,18 +22,18 @@ from safetensors.torch import load_file, save_file
 from analysis.similarity import pairwise
 from autoencoders import Autoencoder
 from figures import D_MODEL, MODEL_NAME
-from figures.theme import COLORS, DISPLAY_NAMES, HOYERS
+from figures.theme import COLORS, HOYERS
 
 # (kind, tag, load-dims). d_hidden absent for non-Composite kinds.
 SWEEPS = (
-    ("dense",   "hsweep",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
-    ("mixed",   "hsweep2x", dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
-    ("vanilla", "hsweep",   dict(d_latent=D_MODEL * 16)),
+    ("dense",    "hsweep",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+    ("sparse",   "hsweep2x", dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+    ("identity", "hsweep",   dict(d_latent=D_MODEL * 16)),
 )
-CROSS_LABELS = ("dense", "sparse", "identity")
+CROSS_LABELS = tuple(s[0] for s in SWEEPS)
 CROSS_ALPHA = 0.3
-PALETTES = {kind: [(0.0, "#F5F7FA"), (1.0, COLORS[kind])] for kind in ("dense", "mixed", "vanilla")}
-PALETTES["cross"] = [(0.0, "#F5F7FA"), (1.0, "#7A7A7A")]
+PALETTES = {kind: [(0.0, "#F5F7FA"), (1.0, COLORS[kind])] for kind in CROSS_LABELS}
+PALETTES["cross"] = [(0.0, "#F5F7FA"), (1.0, COLORS["topk"])]
 
 
 def prepare(cache_dir: pathlib.Path) -> None:
@@ -71,7 +71,7 @@ def plot(cache_dir: pathlib.Path) -> go.Figure:
             block = z if kind == "cross" else z[1:, 1:]                     # α-sweep: skip uninit row/col
             n = block.shape[0]
             pct = 100 * float(block.sum() - block.trace()) / (n * n - n)
-            name = "Cross" if kind == "cross" else DISPLAY_NAMES[kind].capitalize()
+            name = kind.capitalize()
             label = "Frobenius" if metric == "frobenius" else "Hungarian"
             titles.append(f"<b>{name} · {label}</b>"
                           f"<br><span style='font-size:11px;color:#666'>⟨off-diag⟩ = {pct:.0f}%</span>")
