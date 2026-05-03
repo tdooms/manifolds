@@ -22,7 +22,7 @@ import pathlib
 import torch
 from huggingface_hub import HfApi, hf_hub_download
 from jaxtyping import Float
-from safetensors.torch import load_model, save_model
+from safetensors.torch import load_file, save_model
 from torch import Tensor, nn
 
 from autoencoders.paths import WEIGHTS
@@ -166,5 +166,5 @@ class Autoencoder(nn.Module):
 
         config = Config(**json.loads(pathlib.Path(cfg_path).read_text()))
         ae = cls(config)
-        load_model(ae, str(mdl_path), strict=True)
+        ae.load_state_dict(load_file(str(mdl_path)), strict=True)            # dtype-tolerant — bf16 ↔ fp32
         return ae

@@ -35,12 +35,13 @@ class Composite(Autoencoder, kind="mixed", aliases=("dense",)):
 
     @staticmethod
     def format_name(config) -> str:
-        """Canonical save-folder name from a Config. Uses factor notation (``x{exp}-b{bot}``)
-        so the on-disk layout matches existing checkpoints — d_hidden / d_model gives the
-        expansion factor; d_latent / d_model gives the bottleneck factor."""
+        """Canonical save-folder name. Factor notation: d_hidden/d_model is ``x{exp}``;
+        the ``-b{bot}-`` segment (d_latent/d_model) is omitted for ``dense`` to match the
+        pre-refactor convention — dense's bottleneck was implicit in the architecture."""
         exp = config.d_hidden // config.d_model
         bot = config.d_latent // config.d_model
-        parts = [config.kind, f"l{config.layer:02d}", f"x{exp}", f"b{bot}",
+        size = (f"x{exp}",) if config.kind == "dense" else (f"x{exp}", f"b{bot}")
+        parts = [config.kind, f"l{config.layer:02d}", *size,
                  format_hoyer(config.hoyer), *config.tags]
         return "-".join(parts)
 

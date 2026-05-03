@@ -16,7 +16,6 @@ Reads `<weights>/config.json`, streams the activation cache, writes:
 import argparse
 import json
 import pathlib
-import random
 import re
 import time
 
@@ -24,17 +23,17 @@ import polars as pl
 import torch
 from einops import einsum
 from loguru import logger
-from safetensors.torch import load_model
+from safetensors.torch import load_file
 from transformers import AutoTokenizer
 from umap import UMAP
 
 from analysis.curation import curate_describe, curate_picks
 from analysis.manifold import Manifold, topk_eigh_chunked
 from autoencoders import (
-    Autoencoder,
-    Config,
     MANIFOLDS,
     WEIGHTS,
+    Autoencoder,
+    Config,
     cache_path,
 )
 from autoencoders.utils import Cache
@@ -42,7 +41,7 @@ from autoencoders.utils import Cache
 # Hardcoded so this CLI works without Hydra. Match cli/conf/train.yaml defaults.
 BATCH_SIZE_SEQS = 32
 SEQUENCE_LENGTH = 256
-STEPS = 256                       # cache batches streamed (~2M tokens at our defaults)
+STEPS = 1024                      # cache batches streamed (~8M tokens at our defaults)
 TOPK = 64                         # rank ≤ 2·support ≪ TOPK at our sparsity → exact
 N_PICKS = 20                      # sidebar picks in --picks-only / --describe
 
@@ -58,7 +57,7 @@ def load_ae_from_path(path: pathlib.Path) -> Autoencoder:
     work."""
     config = Config(**json.loads((path / "config.json").read_text()))
     ae = Autoencoder._subclasses[config.kind](config)
-    load_model(ae, str(path / "model.safetensors"), strict=True)
+    ae.load_state_dict(load_file(str(path / "model.safetensors")), strict=True)
     return ae
 
 
@@ -69,6 +68,22 @@ def split_weights_path(weights: pathlib.Path) -> tuple[str, str]:
     """
     rel = weights.resolve().relative_to(WEIGHTS.resolve())
     return rel.parts[0], "/".join(rel.parts[1:])
+
+
+def _run_curation(out: pathlib.Path, composite_ids, vocab, importance_dict, *,
+                  do_curate: bool, do_describe: bool) -> None:
+    """Run the requested curation phases against an existing dump. ``--describe``
+    supersedes ``--curate`` (full labels also produce picks); both no-ops skip
+    writing curated.json so the frontend's ``?? []`` fallback applies."""
+    if do_describe:
+        curated = curate_describe(out, composite_ids, vocab, importance_dict, n_picks=N_PICKS)
+    elif do_curate:
+        curated = curate_picks(out, importance_dict, vocab, n_picks=N_PICKS)
+    else:
+        return
+    curated.setdefault("labels", {})
+    (out / "curated.json").write_text(json.dumps(curated, indent=2))
+    logger.info(f"curated → {len(curated['labels'])} labels, {len(curated['picks'])} picks")
 
 
 def repoint_data_js(name: str) -> None:
@@ -86,14 +101,23 @@ def main() -> None:
     ap.add_argument("weights", type=pathlib.Path, help="path to the AE weights folder")
     ap.add_argument("--limit", type=int, default=None,
                     help="subsample alive composites (default: all)")
-    grp = ap.add_mutually_exclusive_group()
-    grp.add_argument("--describe", action="store_true",
-                     help="label every alive composite (~10 min, ~$5 at 8K)")
-    grp.add_argument("--picks-only", action="store_true",
-                     help="just the top-20 sidebar picks (~5 min, $0.05)")
+    ap.add_argument("--all", action="store_true",
+                    help="run every phase: sample + curate + describe (default if no phase flag)")
+    ap.add_argument("--sample", action="store_true",
+                    help="render the manifold dump (composite feathers, index, vocab)")
+    ap.add_argument("--curate", action="store_true",
+                    help="cheap Claude pass for top-20 sidebar picks (~5 min, $0.05)")
+    ap.add_argument("--describe", action="store_true",
+                    help="full Claude pass labelling every alive composite (~10 min, ~$5 at 8K)")
     ap.add_argument("--repoint", action="store_true",
                     help="bump frontend/src/lib/data.js NAME to this AE")
     args = ap.parse_args()
+
+    # No phase flag → run every phase. Otherwise honour the positive selection.
+    do_all = args.all or not (args.sample or args.curate or args.describe)
+    do_sample = do_all or args.sample
+    do_curate = do_all or args.curate
+    do_describe = do_all or args.describe
 
     t0 = time.time()
     weights = args.weights.resolve()
@@ -101,6 +125,20 @@ def main() -> None:
     if base not in MODEL_NAMES:
         raise SystemExit(f"unknown base {base!r} — add it to MODEL_NAMES")
     model_name = MODEL_NAMES[base]
+    out = MANIFOLDS / base / name
+
+    if not do_sample:
+        # Curate / describe only: recover inputs from the existing dump.
+        idx = pl.read_ipc(out / "index.feather")
+        composite_ids = idx["id"].to_list()
+        vocab = json.loads((out / "vocab.json").read_text())
+        importance_dict = dict(zip(composite_ids, idx["importance"].to_list(), strict=True))
+        _run_curation(out, composite_ids, vocab, importance_dict,
+                      do_curate=do_curate, do_describe=do_describe)
+        if args.repoint:
+            repoint_data_js(name)
+        logger.info(f"done   total {time.time()-t0:.1f}s")
+        return
 
     ae = load_ae_from_path(weights).cuda().float()
     ae.canonicalize()
@@ -143,7 +181,6 @@ def main() -> None:
     m_obj = Manifold(ae, cache, u_top, l_top, eigvals, steps=STEPS, k=2**13)
     logger.info(f"streamed cache, k={m_obj.feats.shape[1]} × {m}   cum {time.time()-t0:.1f}s")
 
-    out = MANIFOLDS / base / name
     active_ids = m_obj.dump(out, cache.sequences, composite_ids)
     logger.info(f"dump done   cum {time.time()-t0:.1f}s")
 
@@ -196,22 +233,8 @@ def main() -> None:
     logger.info(f"render done   m={m}, |vocab|={len(vocab)}   cum {time.time()-t0:.1f}s")
 
     importance_dict = {cid: float(importance[i]) for i, cid in enumerate(composite_ids)}
-    if args.describe:
-        curated = curate_describe(out, composite_ids, vocab, importance_dict, n_picks=N_PICKS)
-    elif args.picks_only:
-        curated = curate_picks(out, importance_dict, vocab, n_picks=N_PICKS)
-    else:
-        # No-Claude default: random picks from the top-100 by importance, so the
-        # frontend always has a populated `curated.json` and never branches on
-        # absence. ``labels`` is always present (empty when no Claude pass ran).
-        rng = random.Random(0)
-        top = sorted(importance_dict, key=importance_dict.get, reverse=True)[:100]
-        rng.shuffle(top)
-        curated = {"labels": {}, "picks": [{"id": cid, "label": None} for cid in top[:N_PICKS]]}
-    curated.setdefault("labels", {})
-    (out / "curated.json").write_text(json.dumps(curated, indent=2))
-    logger.info(f"curated → {len(curated['labels'])} labels, "
-                f"{len(curated['picks'])} picks   cum {time.time()-t0:.1f}s")
+    _run_curation(out, composite_ids, vocab, importance_dict,
+                  do_curate=do_curate, do_describe=do_describe)
 
     if args.repoint:
         repoint_data_js(name)
