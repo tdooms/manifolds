@@ -23,7 +23,6 @@ import polars as pl
 import torch
 from einops import einsum
 from loguru import logger
-from safetensors.torch import load_file
 from transformers import AutoTokenizer
 from umap import UMAP
 
@@ -33,7 +32,6 @@ from autoencoders import (
     MANIFOLDS,
     WEIGHTS,
     Autoencoder,
-    Config,
     cache_path,
 )
 from autoencoders.utils import Cache
@@ -49,16 +47,6 @@ N_PICKS = 20                      # sidebar picks in --picks-only / --describe
 MODEL_NAMES = {
     "qwen3.5-0.8b": "Qwen/Qwen3.5-0.8B",
 }
-
-
-def load_ae_from_path(path: pathlib.Path) -> Autoencoder:
-    """Build the right `Autoencoder` subclass from a weights folder. Bypasses
-    the base/name path convention so nested folders (e.g. `production/...`)
-    work."""
-    config = Config(**json.loads((path / "config.json").read_text()))
-    ae = Autoencoder._subclasses[config.kind](config)
-    ae.load_state_dict(load_file(str(path / "model.safetensors")), strict=True)
-    return ae
 
 
 def split_weights_path(weights: pathlib.Path) -> tuple[str, str]:
@@ -140,7 +128,7 @@ def main() -> None:
         logger.info(f"done   total {time.time()-t0:.1f}s")
         return
 
-    ae = load_ae_from_path(weights).cuda().float()
+    ae = Autoencoder.from_path(weights).cuda().float()
     ae.canonicalize()
     down, left, right = ae.down.weight, ae.left.weight, ae.right.weight
     device = down.device

@@ -134,6 +134,15 @@ class Autoencoder(nn.Module):
     def from_config(kind: str, **kw):
         return Autoencoder._subclasses[kind](Config(kind=kind, **kw))
 
+    @staticmethod
+    def from_path(path: pathlib.Path | str) -> "Autoencoder":
+        """Load an AE from any weights folder (config.json + model.safetensors).
+        Sibling of :meth:`load` for callers that already have a folder path."""
+        path = pathlib.Path(path)
+        ae = Autoencoder.from_config(**json.loads((path / "config.json").read_text()))
+        ae.load_state_dict(load_file(str(path / "model.safetensors")), strict=True)
+        return ae
+
     def save(self, base: str, push_to_hub: bool = False):
         base = base.lower().split("/")[-1]
         folder = WEIGHTS / base / self.name
