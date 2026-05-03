@@ -22,6 +22,7 @@ FIGURES = ("feature", "layers", "pareto", "similarity")                     # dr
 
 # Eval rig — single source of truth, every figure imports as needed.
 MODEL_NAME = "Qwen/Qwen3.5-0.8B"
+D_MODEL = 1024                                                              # Qwen3.5-0.8B hidden size
 LAYER = 18
 HOOK = "mlp"
 EVAL_TOKENS = 8192                                                          # one full training batch (32 × 256)

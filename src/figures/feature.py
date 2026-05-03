@@ -18,7 +18,7 @@ from autoencoders.paths import composite_json
 from figures.theme import COLORS
 
 COMPOSITE_ID = 6885
-AE_ROOT = pathlib.Path("artifacts/manifolds/qwen3.5-0.8b/production/mixed-v2-l18-x16-b8-h3e-1")
+AE_ROOT = pathlib.Path("artifacts/manifolds/qwen3.5-0.8b/production/mixed-l18-x16-b8-h3e-1")
 
 
 def prepare(cache_dir: pathlib.Path) -> None:
@@ -34,7 +34,7 @@ def prepare(cache_dir: pathlib.Path) -> None:
     importance_x = row["importance"] * idx.height                           # ×-relative to typical composite
 
     sidecar = (
-        f"# composite {COMPOSITE_ID:05d} — production AE (mixed-v2-l18-x16-b8-h3e-1)\n"
+        f"# composite {COMPOSITE_ID:05d} — production AE (mixed-l18-x16-b8-h3e-1)\n"
         f"hoyer       = {row['hoyer']:.4f}    # (‖h‖₁/‖h‖₂ − 1) / (√n − 1) on per-token firing values\n"
         f"eff_rank    = {row['eff_rank']:.4f}  # (Σ|λ|)² / Σλ²  (from index.feather)\n"
         f"eff_rank    = {eff_rank_from_eig:.4f}  # recomputed from eigvals (sanity)\n"

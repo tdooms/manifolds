@@ -13,9 +13,8 @@ activations: null
 
 autoencoder:
   kind: vanilla
-  version: 2
-  expansion: 8
-  bottleneck: 8
+  d_hidden: null          # absolute hidden dim — Composite-only (mixed/dense/mixed-weighted)
+  d_latent: 8192          # absolute latent dim (all kinds)
   hoyer: 0.1              # weight on the activation Hoyer-density penalty (loss is in [0, 1])
   k: null                 # TopK SAE only: features kept per token
   tags: []

@@ -18,12 +18,16 @@ from torch.backends import opt_einsum
 from autoencoders import Autoencoder
 from autoencoders.paths import base_name, cache_path
 from autoencoders.utils import Cache
-from figures import EVAL_TOKENS, HOOK, LAYER, MODEL_NAME
+from figures import D_MODEL, EVAL_TOKENS, HOOK, LAYER, MODEL_NAME
 from figures.theme import COLORS, DISPLAY_NAMES, HOYERS
 
 opt_einsum.strategy = "auto-hq"
 
-KINDS = (("vanilla", 2, "hsweep"), ("mixed", 8, "hsweep2x"), ("dense", 8, "hsweep"))
+KINDS = (
+    ("vanilla", "hsweep",   dict(d_latent=D_MODEL * 16)),
+    ("mixed",   "hsweep2x", dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+    ("dense",   "hsweep",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+)
 
 
 def prepare(cache_dir: pathlib.Path) -> None:
@@ -31,11 +35,11 @@ def prepare(cache_dir: pathlib.Path) -> None:
     acts, *_ = next(iter(Cache(cache_path(base_name(MODEL_NAME), LAYER, HOOK),
                                batch_size=EVAL_TOKENS, model_name=MODEL_NAME, layer=LAYER, hook=HOOK)))
     acts = acts.cuda().bfloat16()
-    for kind, bottleneck, tag in KINDS:
+    for kind, tag, dims in KINDS:
         rows = []
         for h in HOYERS:
-            ae = Autoencoder.load(MODEL_NAME, kind, layer=LAYER, expansion=16, bottleneck=bottleneck,
-                                  hoyer=h, tags=(tag,)).cuda().bfloat16()
+            ae = Autoencoder.load(MODEL_NAME, kind, layer=LAYER, d_model=D_MODEL,
+                                  hoyer=h, tags=(tag,), **dims).cuda().bfloat16()
             ae.canonicalize()
             with torch.no_grad():
                 _, m = ae.loss_fn(acts, torch.zeros((), device="cuda"))
@@ -45,7 +49,7 @@ def prepare(cache_dir: pathlib.Path) -> None:
 
 def plot(cache_dir: pathlib.Path) -> go.Figure:
     fig = go.Figure()
-    for kind, *_ in KINDS:
+    for kind, _tag, _dims in KINDS:
         df = pl.read_ipc(cache_dir / f"{kind}.feather").sort("alpha")
         fig.add_scatter(x=df["hoyer"], y=df["mse"], mode="lines+markers",
                         name=f"<b>{DISPLAY_NAMES[kind]}</b>",

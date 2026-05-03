@@ -292,6 +292,11 @@ Use `.cuda()` or `.to(device)` freely. GPU capacity is not a constraint.
 
 - `d_` prefix for dimensions, `n_` for counts (`d_model`, `n_classes`).
 - Einsum/tensor dims use short names: `dim`, `hid`, `seq`.
+- **Name things by what they mean, not by the technique that produces them.**
+  `density` not `hoyer` (hoyer is *one* sparsity measure; density is the
+  quantity). `support` not `nnz` (nnz is how you compute it; support is
+  what it is). Implementation labels leak through the API and force
+  later renames when the technique changes.
 
 
 ### Prefer Methods over Loose Functions

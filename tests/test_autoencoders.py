@@ -1,22 +1,26 @@
-"""Forward/backward smoke tests for every registered (kind, version)."""
+"""Forward/backward smoke tests for every registered kind."""
 import pytest
 import torch
 
 from autoencoders import Autoencoder
 
-KINDS = [("vanilla", 2), ("mixed", 2), ("ordered", 2), ("combined", 2)]
-COMMON = dict(d_model=64, expansion=4, bottleneck=2, hoyer=0.1, layer=0)
+KINDS = ("vanilla", "mixed", "dense", "topk")
 
 
-@pytest.fixture(params=KINDS, ids=lambda k: f"{k[0]}-v{k[1]}")
+@pytest.fixture(params=KINDS, ids=lambda k: k)
 def autoencoder(request, device):
-    kind, version = request.param
-    return Autoencoder.from_config(kind, version=version, **COMMON).to(device)
+    kind = request.param
+    kw = dict(kind=kind, d_model=64, d_latent=128, hoyer=0.1, layer=0)
+    if kind in ("mixed", "dense"):
+        kw["d_hidden"] = 256
+    if kind == "topk":
+        kw["k"] = 8
+    return Autoencoder.from_config(**kw).to(device)
 
 
 def test_forward_shape(autoencoder, acts):
     f = autoencoder(acts)
-    assert f.shape == (*acts.shape[:-1], autoencoder.config.d_features)
+    assert f.shape == (*acts.shape[:-1], autoencoder.config.d_latent)
 
 
 def test_loss_finite_and_backward(autoencoder, acts, scale):

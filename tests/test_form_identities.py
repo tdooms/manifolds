@@ -30,7 +30,7 @@ def test_form_equals_composite_activation(tiny_ae):
     form_value = einsum(x, form, x, "b a, a c, b c -> b")
 
     with torch.no_grad():
-        h = torch.nn.functional.linear(ae(x), down)[:, k]
+        h = ae(x)[:, k]                                                     # forward returns the latents directly
 
     assert torch.allclose(form_value, h, atol=1e-4), \
         f"xᵀBx vs h_k mismatch: max err = {(form_value - h).abs().max().item():.3e}"

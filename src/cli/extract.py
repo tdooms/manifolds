@@ -26,7 +26,7 @@ from omegaconf import DictConfig
 from safetensors import safe_open
 from torch.backends import opt_einsum
 
-from autoencoders import ACTIVATIONS
+from autoencoders import base_name, cache_path
 from autoencoders.utils import CacheWriter, live_source
 
 
@@ -34,8 +34,7 @@ from autoencoders.utils import CacheWriter, live_source
 def main(cfg: DictConfig) -> None:
     opt_einsum.strategy = "auto-hq"
 
-    base = cfg.model_name.lower().split("/")[-1]
-    out = ACTIVATIONS / f"{base}-l{cfg.layer:02d}-{cfg.hook}"
+    out = cache_path(base_name(cfg.model_name), cfg.layer, cfg.hook)
 
     if (out / "manifest.json").exists() and not cfg.append:
         raise SystemExit(

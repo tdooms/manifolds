@@ -1,1 +1,1 @@
-from autoencoders.experimental.mixed_weighted import MixedWeighted
+from autoencoders.experimental.composite_weighted import CompositeWeighted

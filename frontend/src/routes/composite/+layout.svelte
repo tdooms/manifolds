@@ -9,7 +9,7 @@
   let points = $derived(page.data.points);
   let curatedById = $derived(Object.fromEntries(
     (page.data.curated?.picks ?? []).map((p) => [p.id, p.label])));
-  let neighbours = $derived((meta?.neighbours_top20 ?? [])
+  let neighbours = $derived((meta?.neighbours ?? [])
     .map(([id, cos]) => ({ id, label: curatedById[id] ?? null, value: cos })));
 </script>
 

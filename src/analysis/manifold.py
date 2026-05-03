@@ -40,6 +40,8 @@ import torch
 from einops import einsum
 from tqdm import tqdm
 
+from autoencoders.paths import composite_feather, composite_json
+
 
 @torch.no_grad()
 def topk_eigh(forms: torch.Tensor, K: int, chunk: int = 256):
@@ -257,10 +259,10 @@ class Manifold:
                 "h": h_q,
                 "context": pl.Series("context", ctx_ids.int().tolist(),
                                      dtype=pl.Array(pl.UInt32, stride)),
-            }).write_ipc(directory / f"composite_{composite_id:05d}.feather",
+            }).write_ipc(composite_feather(directory, composite_id),
                           compat_level=pl.CompatLevel.oldest())
 
-            (directory / f"composite_{composite_id:05d}.json").write_text(json.dumps({
+            composite_json(directory, composite_id).write_text(json.dumps({
                 "composite_id": int(composite_id),
                 "eigvals": self.eigvals[idx].tolist(),                  # full spectrum, eigh-ascending
                 "histogram": {
@@ -269,7 +271,9 @@ class Manifold:
                 },
                 "origin": origin,
                 "h_scale": float(h_scale),
-                "neighbours_top20": [
+                # Subspace-cosine neighbours, descending by |sim|. K = len(list); not encoded
+                # in the field name so K can change without the contract lying.
+                "neighbours": [
                     [int(composite_ids[j]), float(c)]
                     for j, c in zip(self.nbr_idx[idx].tolist(), self.nbr_cos[idx].tolist())
                 ],

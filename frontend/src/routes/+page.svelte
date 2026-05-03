@@ -13,7 +13,7 @@
     const c = {
       id,
       density: index.density[id], eff_rank: index.eff_rank[id],
-      nnz: index.nnz[id], importance: index.importance[id],
+      support: index.support[id], importance: index.importance[id],
     };
     if (view === "umap") [c.x, c.y] = index.umap_xy[id];
     else { c.x = c.density; c.y = c.eff_rank; }

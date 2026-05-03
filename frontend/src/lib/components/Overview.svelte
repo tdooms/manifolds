@@ -23,14 +23,15 @@
     // in the tooltip). Backend ships values that sum to 1 across composites,
     // so multiplying by m gives mean = 1.
     const m = composites.length;
+    // Tooltip reads value[4]/[5]/[6] etc. — keep the order in sync with the formatter below.
     const data = composites.map((c) => ({
-      value: [c.x, c.y, c.nnz, c.id, c.density, c.eff_rank, c.importance * m],
+      value: [c.x, c.y, c.support, c.id, c.density, c.eff_rank, c.importance * m],
       name: String(c.id),
     }));
     // ECharts visualMap doesn't auto-derive bounds (VisualMapModel.js: "we do
     // not support the feature 'auto min/max'") — compute extent and round to
     // nice numbers via ECharts' own `nice()` (the helper its axes use).
-    const support = composites.map((c) => c.nnz);
+    const support = composites.map((c) => c.support);
     const supMin = echartsNumber.nice(Math.min(...support), true);
     const supMax = echartsNumber.nice(Math.max(...support), false);
     // Importance is heavy-tailed: sqrt compresses the long tail; modest
@@ -58,7 +59,7 @@
       },
       xAxis: {
         type: "value", name: xLabel, nameLocation: "middle", nameGap: 36,
-        splitNumber: 5,
+        scale: true, splitNumber: 5,
         axisLabel: { fontSize: 11, color: t.faint },
         nameTextStyle: { fontSize: 12, color: t.muted },
         splitLine: { lineStyle: { color: t.base200 } },
@@ -67,7 +68,7 @@
       },
       yAxis: {
         type: "value", name: yLabel, nameLocation: "middle", nameGap: 50,
-        splitNumber: 5,
+        scale: true, splitNumber: 5,
         axisLabel: { fontSize: 11, color: t.faint },
         nameTextStyle: { fontSize: 12, color: t.muted },
         splitLine: { lineStyle: { color: t.base200 } },

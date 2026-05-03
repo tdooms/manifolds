@@ -17,7 +17,7 @@
         label: "density",
         value: idx.density[id].toFixed(3),
         formula: "(‖h‖₁/‖h‖₂ − 1) / (√n − 1)",
-        blurb: "Hoyer sparsity of the firing values across the cache. 0 = a single token fires, 1 = uniform across the corpus.",
+        blurb: "Hoyer density of the firing values across the cache. 0 = a single token fires, 1 = uniform across the corpus.",
       },
       {
         label: "rank",
@@ -27,7 +27,7 @@
       },
       {
         label: "support",
-        value: String(idx.nnz[id]),
+        value: String(idx.support[id]),
         formula: "‖down[k]‖₀",
         blurb: "Number of encoder features that combine to define this composite's bilinear form.",
       },

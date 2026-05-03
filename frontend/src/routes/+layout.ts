@@ -15,11 +15,12 @@ export const load = async ({ fetch }) => {
   ]);
 
   // Reshape the columnar feather into the dict-of-dicts shape the rest of the
-  // app already consumes (`index.density[id]` etc.). The wire is small (~116 KB
-  // at 8K composites); the dicts live only in memory.
+  // app consumes (`index.density[id]` etc.). The wire is small (~116 KB at 8K
+  // composites); the dicts live only in memory. Field names mirror the producer
+  // (`src/cli/dashboard.py:index.feather` schema).
   const cols = parseIPC(idxBuf);
   // Arrow JS surfaces Int64 as BigInt; coerce to Number so downstream
-  // arithmetic (e.g. `Math.min(...nnz)`) doesn't throw on bigint values.
+  // arithmetic (e.g. `Math.min(...support)`) doesn't throw on bigint values.
   const num = (v) => typeof v === "bigint" ? Number(v) : v;
   const ids = Array.from(cols.id, num);
   const dict = (col) => Object.fromEntries(ids.map((id, i) => [id, num(col[i])]));
@@ -27,10 +28,10 @@ export const load = async ({ fetch }) => {
     model_name: meta.model_name,
     autoencoder: meta.autoencoder,
     ids,
-    density:    dict(cols.density),
+    density:      dict(cols.density),
     eff_rank:   dict(cols.eff_rank),
     importance: dict(cols.importance),
-    nnz:        dict(cols.nnz),
+    support:        dict(cols.support),
     umap_xy:    Object.fromEntries(ids.map((id, i) => [id, [cols.umap_x[i], cols.umap_y[i]]])),
   };
   return { index, vocab, curated };

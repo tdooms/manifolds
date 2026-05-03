@@ -16,11 +16,17 @@ import torch
 from autoencoders import Autoencoder
 from autoencoders.paths import base_name, cache_path
 from autoencoders.utils import Cache
-from figures import EVAL_TOKENS, HOOK, MODEL_NAME
+from figures import D_MODEL, EVAL_TOKENS, HOOK, MODEL_NAME
 from figures.theme import COLORS
 
 LAYERS = (0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22)
-KINDS = ("mixed", "vanilla", "dense", "topk")
+# (kind, load-dims). Composite kinds (mixed/dense) carry d_hidden; vanilla/topk don't.
+KINDS = (
+    ("mixed",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+    ("vanilla", dict(d_latent=D_MODEL * 16)),
+    ("dense",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+    ("topk",    dict(d_latent=D_MODEL * 16, k=64)),
+)
 GREY_RAW = "#7A7A7A"                                                        # raw TopK MSE
 GREY_CORR = "#C0C0C0"                                                       # paper §D doubling correction
 
@@ -32,10 +38,10 @@ def prepare(cache_dir: pathlib.Path) -> None:
     acts = {layer: next(iter(Cache(cache_path(base, layer, HOOK), batch_size=EVAL_TOKENS,
                                    model_name=MODEL_NAME, layer=layer, hook=HOOK)))[0].cuda().bfloat16()
             for layer in LAYERS}
-    cols = {kind: [] for kind in KINDS}
-    for kind, layer in product(KINDS, LAYERS):
-        ae = Autoencoder.load(MODEL_NAME, kind, layer=layer, expansion=16, bottleneck=8,
-                              hoyer=0.3, tags=("lsweep",)).cuda().bfloat16()
+    cols = {kind: [] for kind, _ in KINDS}
+    for (kind, dims), layer in product(KINDS, LAYERS):
+        ae = Autoencoder.load(MODEL_NAME, kind, layer=layer, d_model=D_MODEL,
+                              hoyer=0.3, tags=("lsweep",), **dims).cuda().bfloat16()
         ae.canonicalize()
         with torch.no_grad():
             _, m = ae.loss_fn(acts[layer], torch.zeros((), device="cuda"))

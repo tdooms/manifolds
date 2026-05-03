@@ -11,7 +11,7 @@ the manifest is validated against ``model_name``, ``layer``, ``hook``,
 ``data.name``, ``data.subset``, ``data.sequence_length`` and any mismatch crashes
 immediately. There is no fall-through.
 
-Saves to ``WEIGHTS / <base> / <ae.config.name>``.
+Saves to ``WEIGHTS / <base> / <ae.name>``.
 """
 import pathlib
 import shutil
@@ -25,7 +25,7 @@ from torch.optim import Muon
 from tqdm import tqdm
 from transformers import AutoConfig
 
-from autoencoders import WEIGHTS, Autoencoder
+from autoencoders import WEIGHTS, Autoencoder, base_name, cache_path
 from autoencoders.utils import Cache, LiveCache, Sparsifier
 
 
@@ -46,7 +46,7 @@ def main(cfg: DictConfig) -> None:
     opt_einsum.strategy = "auto-hq"
     torch.manual_seed(cfg.seed)                                             # AE init + any torch-side randomness
 
-    base = cfg.model_name.lower().split("/")[-1]
+    base = base_name(cfg.model_name)
     target_tokens = cfg.data.batch_size * cfg.data.sequence_length
 
     if cfg.activations is None:
@@ -100,7 +100,7 @@ def main(cfg: DictConfig) -> None:
 
     # Fail-fast: refuse to overwrite an already-trained checkpoint. This makes a re-run of
     # a partially-completed multirun a no-op for done configs (just delete one to redo).
-    save_dir = WEIGHTS / base / autoencoder.config.name
+    save_dir = WEIGHTS / base / autoencoder.name
     assert not (save_dir / "model.safetensors").exists(), (
         f"weights already exist at {save_dir}/model.safetensors. Refusing to overwrite — "
         f"delete the directory or change `autoencoder.tags=` to differentiate this run."
@@ -126,7 +126,7 @@ def main(cfg: DictConfig) -> None:
     progress = tqdm(zip(range(cfg.steps), cache), total=cfg.steps)
     device = next(autoencoder.parameters()).device
 
-    name = f"{base}-{autoencoder.config.name}"
+    name = f"{base}-{autoencoder.name}"
     run = (wandb.init(project=cfg.project, name=name, dir="_logs",
                       config=OmegaConf.to_container(cfg, resolve=True))
            if cfg.project else None)
@@ -164,15 +164,15 @@ def main(cfg: DictConfig) -> None:
     autoencoder.save(cfg.model_name, push_to_hub=cfg.push_to_hub)
 
     if cfg.promote:                                                         # immutable privileged copy
-        src = WEIGHTS / base / autoencoder.config.name
-        dst = WEIGHTS / base / "production" / autoencoder.config.name
+        src = WEIGHTS / base / autoencoder.name
+        dst = WEIGHTS / base / "production" / autoencoder.name
         if dst.exists():
             shutil.rmtree(dst)
         shutil.copytree(src, dst)
 
     if run:
-        artifact = wandb.Artifact(autoencoder.config.name, type="autoencoder", metadata=vars(autoencoder.config))
-        artifact.add_dir(str(WEIGHTS / base / autoencoder.config.name))
+        artifact = wandb.Artifact(autoencoder.name, type="autoencoder", metadata=vars(autoencoder.config))
+        artifact.add_dir(str(WEIGHTS / base / autoencoder.name))
         run.log_artifact(artifact)
         run.finish()
 
