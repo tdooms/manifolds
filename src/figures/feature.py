@@ -58,6 +58,6 @@ def plot(cache_dir: pathlib.Path) -> go.Figure:
     width = (edges[1] - edges[0]) * 0.95
     fig = go.Figure(go.Bar(x=centers, y=counts, width=[width] * len(counts),
                            marker=dict(color=COLORS["sparse"], line=dict(width=0))))
-    fig.update_xaxes(title="<b>activation</b>", zeroline=True, zerolinecolor="#999")
+    fig.update_xaxes(title="<b>activation</b>", zeroline=True)
     fig.update_yaxes(title="<b>tokens</b>", type="log")
     return fig.update_layout(width=720, height=320)

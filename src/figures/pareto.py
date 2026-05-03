@@ -13,15 +13,12 @@ import pathlib
 import plotly.graph_objects as go
 import polars as pl
 import torch
-from torch.backends import opt_einsum
 
 from autoencoders import Autoencoder
 from autoencoders.paths import base_name, cache_path
 from autoencoders.utils import Cache
 from figures import D_MODEL, EVAL_TOKENS, HOOK, LAYER, MODEL_NAME
 from figures.theme import COLORS, HOYERS
-
-opt_einsum.strategy = "auto-hq"
 
 KINDS = (
     ("identity", "hsweep",   dict(d_latent=D_MODEL * 16)),

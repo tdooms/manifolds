@@ -22,7 +22,7 @@ from safetensors.torch import load_file, save_file
 from analysis.similarity import pairwise
 from autoencoders import Autoencoder
 from figures import D_MODEL, MODEL_NAME
-from figures.theme import COLORS, HOYERS
+from figures.theme import BG, COLORS, HOYERS
 
 # (kind, tag, load-dims). d_hidden absent for non-Composite kinds.
 SWEEPS = (
@@ -32,8 +32,8 @@ SWEEPS = (
 )
 CROSS_LABELS = tuple(s[0] for s in SWEEPS)
 CROSS_ALPHA = 0.3
-PALETTES = {kind: [(0.0, "#F5F7FA"), (1.0, COLORS[kind])] for kind in CROSS_LABELS}
-PALETTES["cross"] = [(0.0, "#F5F7FA"), (1.0, COLORS["topk"])]
+PALETTES = {kind: [(0.0, BG), (1.0, COLORS[kind])] for kind in (*CROSS_LABELS, "topk")}
+PALETTES["cross"] = PALETTES["topk"]                                        # neutral grey for cross-kind heatmap
 
 
 def prepare(cache_dir: pathlib.Path) -> None:
@@ -74,7 +74,7 @@ def plot(cache_dir: pathlib.Path) -> go.Figure:
             name = kind.capitalize()
             label = "Frobenius" if metric == "frobenius" else "Hungarian"
             titles.append(f"<b>{name} · {label}</b>"
-                          f"<br><span style='font-size:11px;color:#666'>⟨off-diag⟩ = {pct:.0f}%</span>")
+                          f"<br><span style='font-size:11px;opacity:0.6'>⟨off-diag⟩ = {pct:.0f}%</span>")
 
     fig = make_subplots(rows=2, cols=4, subplot_titles=titles,
                         horizontal_spacing=0.04, vertical_spacing=0.10)
@@ -86,7 +86,7 @@ def plot(cache_dir: pathlib.Path) -> go.Figure:
     for r, metric in enumerate(metrics, 1):
         fig.add_heatmap(z=cross_z[metric].numpy(), x=CROSS_LABELS, y=CROSS_LABELS,
                         colorscale=PALETTES["cross"], zmin=0, zmax=1, showscale=False,
-                        texttemplate="%{z:.2f}", textfont=dict(size=11, color="#282828"),
+                        texttemplate="%{z:.2f}", textfont=dict(size=11),
                         row=r, col=4)
 
     # Square cells; ticks hidden by default.
@@ -95,18 +95,15 @@ def plot(cache_dir: pathlib.Path) -> go.Figure:
         fig.update_yaxes(scaleanchor=f"x{(r - 1) * 4 + c}", scaleratio=1, constrain="domain",
                          autorange="reversed", showticklabels=False, ticks="", row=r, col=c)
 
-    # Bottom-row labels.
-    # Cross col: kind names (dense / sparse / identity), no tick marks.
-    fig.update_xaxes(showticklabels=True, ticks="",
-                     tickfont=dict(size=10, color="#444"), row=2, col=4)
-    # α-sweep cols: two labels on the same axis (guaranteed same baseline) — "random" at
-    # cell 0, "←  dense   sparse  →" centered at cell 6. No tick marks.
+    # Bottom-row labels. Cross col: kind names. α-sweep cols: two labels on the same axis
+    # (guaranteed same baseline) — "random" at cell 0, "←  dense   sparse  →" centered at 6.
+    fig.update_xaxes(showticklabels=True, ticks="", tickfont=dict(size=10), row=2, col=4)
     for c in range(1, 4):
         fig.update_xaxes(showticklabels=True, ticks="", tickmode="array",
                          tickvals=[0, 6], ticktext=["random", "←  dense   sparse  →"],
-                         tickfont=dict(size=10, color="#444"), row=2, col=c)
+                         tickfont=dict(size=10), row=2, col=c)
 
     for ann in fig.layout.annotations:
-        ann.font = dict(size=13, color="#282828", weight=500)
+        ann.font = dict(size=13, weight=500)
 
     return fig.update_layout(width=240 * 4, height=560, margin=dict(t=46, b=10, l=22, r=10))

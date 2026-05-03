@@ -11,9 +11,12 @@ Each figure module exports::
 """
 import pathlib
 
+from torch.backends import opt_einsum
+
 from figures import theme as _theme
 
 _ = _theme  # importing theme registers the plotly template as the default
+opt_einsum.strategy = "auto-hq"                                             # bilinear tile-pair einsums OOM without it
 
 FIGS = pathlib.Path("artifacts/figures")
 CACHE = FIGS / "cache"

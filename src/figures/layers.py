@@ -27,7 +27,6 @@ KINDS = (
     ("dense",    dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
     ("topk",     dict(d_latent=D_MODEL * 16, k=64)),
 )
-TOPK_CORR = "#C0C0C0"                                                       # paper §D doubling correction (lighter shade)
 
 
 def prepare(cache_dir: pathlib.Path) -> None:
@@ -58,8 +57,8 @@ def plot(cache_dir: pathlib.Path) -> go.Figure:
     correction = topk * (1 - topk / 2)                                      # S − s = s − s²/2 (paper §D)
     fig.add_bar(name="<b>topk</b> (raw)", x=df["layer"], y=topk,
                 marker_color=COLORS["topk"], offsetgroup="topk")
-    fig.add_bar(name="<b>topk</b> (corrected)", x=df["layer"], y=correction,
-                base=topk, marker_color=TOPK_CORR, offsetgroup="topk")
+    fig.add_bar(name="<b>topk</b> (corrected)", x=df["layer"], y=correction, base=topk,
+                marker_color=COLORS["topk"], opacity=0.5, offsetgroup="topk")
     fig.update_xaxes(title="<b>Layer</b>", tickvals=df["layer"])
     fig.update_yaxes(title="<b>NMSE</b>")
     return fig.update_layout(width=1300, height=440, barmode="group", showlegend=True,

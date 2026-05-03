@@ -482,6 +482,28 @@ Normalized MSE of 1.0 means predicting noise. Don't rationalize marginal improve
 Don't clamp values to hide instability. Understand why it's unstable and fix that.
 
 
+### Never Read-then-Write the Same Path
+
+Polars / Arrow / safetensors / numpy memmap readers all hold the file open via mmap.
+Writing back to the path you just read **segfaults the writer mid-buffer and leaves a
+0-byte file**. Always go via a sibling tmp + atomic rename:
+
+```python
+# WRONG — corrupts the file silently (SIGBUS, no traceback)
+df = pl.read_ipc(p)
+df.rename({"a": "b"}).write_ipc(p)
+
+# RIGHT
+df = pl.read_ipc(p)
+df.rename({"a": "b"}).write_ipc(p.with_suffix(p.suffix + ".tmp"))
+shutil.move(str(p.with_suffix(p.suffix + ".tmp")), p)
+```
+
+This applies to **every** binary format (.feather, .parquet, .safetensors, .npy, .pt) and
+to directory renames where readers may still hold paths open. Cheap insurance; the
+recovery cost is whatever produced the file (often hours of GPU time).
+
+
 ---
 
 STOP. Completely internalize this document and follow it, no exceptions.
