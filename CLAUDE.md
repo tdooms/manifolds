@@ -17,6 +17,8 @@
 
 7. **CLI entrypoints for repeated tasks**: Anything that gets run more than once (training, extraction, rendering, ablations, batch reports) belongs as a `uv run <name>` entrypoint under `src/cli/` and registered in `pyproject.toml`'s `[project.scripts]`. Do NOT keep orchestration in `workspace/transient/`, `/tmp/`, or one-off heredocs once a task has proven repeatable. Reuse the existing Hydra config (`src/cli/conf/train.yaml`) when the inputs overlap. **Flag this to the user proactively** the first time you notice a workflow being repeated — propose promoting it to a CLI command before doing it the same ad-hoc way again.
 
+8. **Use the existing infrastructure, always.** Before writing any orchestration — sweeps, training launches, evaluation runs — check the README ("Paper experiments") for the canonical recipe and use it verbatim. The pattern is **bash outer loop (per-layer activations) + Hydra `--multirun` inner (per-kind / per-α) + `project=bae`** so every run lands in wandb under the right project. NEVER write a parallel ad-hoc shell script that bypasses Hydra; if a knob you need isn't in `train.yaml`, add it to the yaml first. If the README's recipe drifts (renames, new params, new figures), **update the README in the same PR** — it is the durable source of truth, the place future-you and the user check first. Memory entries are conditional; the README and CLAUDE.md are always loaded.
+
 
 ## Scaling and Patching
 

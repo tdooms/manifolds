@@ -7,7 +7,7 @@ Official repository for [finding manifolds with bilinear autoencoders](https://o
 ```bash
 uv sync --extra dev
 uv run extract                                                                 # base model → activation cache
-uv run train activations=_activations/qwen3.5-0.8b-l18-mlp autoencoder.kind=mixed   # cache → AE weights
+uv run train activations=_activations/qwen3.5-0.8b-l18-mlp autoencoder.kind=sparse  # cache → AE weights
 uv run dashboard _weights/qwen3.5-0.8b/<name>                                  # cache + AE → per-composite manifold data
 cd frontend && npm install && npm run dev                                      # http://localhost:5173
 ```
@@ -18,11 +18,14 @@ A trained AE loads with:
 
 ```python
 from autoencoders import Autoencoder
+
 ae = Autoencoder.load(
-    "Qwen/Qwen3.5-0.8B", "mixed",
-    layer=18, expansion=16, bottleneck=8, hoyer=0.3,
-    tags=("nocenter", "sharp"),
+    "Qwen/Qwen3.5-0.8B", "sparse",
+    layer=18, d_model=1024, d_hidden=16384, d_latent=8192, hoyer=0.3,
+    tags=("hsweep",),
 )
+# Or load any checkpoint folder directly (works for production/...):
+ae = Autoencoder.from_path("_weights/qwen3.5-0.8b/production/sparse-l18-x16-b8-h3e-1")
 ```
 
 ## Pipeline
@@ -78,17 +81,19 @@ token_id = seqs[seq_idx[0], pos[0]]
 
 ## Autoencoders
 
-`v2` is canonical — bias-free, ``(n, d_model)`` flat input. Forward is the bare bilinear product `f = (Lx) ⊙ (Rx)`; loss is the per-token cosine-sim distance against `xxᵀ` divided by `‖x‖⁴`, in `[0, 1]`.
+Bias-free, ``(n, d_model)`` flat input. Bilinear forward `f = (Lx) ⊙ (Rx)`; loss is per-token NMSE — bilinear AEs against `xxᵀ` (`/ ‖x‖⁴`), TopK against `x` (`/ ‖x‖²`). Both land in `[0, 1]`.
 
-| Kind | Has `D`? | Hoyer measured on |
-|---|---|---|
-| `vanilla`  | no  | features `f` |
-| `ordered`  | no  | features `f`, `htail`-weighted |
-| `mixed`    | yes | composites `h = D · f` (with translation-invariant offset, mean-of-squares aggregation) |
-| `combined` | yes | composites `h` |
-| `topk`     | (no D) | top-k selection inside the encoder; baseline SAE |
+| Kind | Class | Has `D`? | Hoyer measured on |
+| --- | --- | --- | --- |
+| `identity` | `Primitive` | no | features `f` |
+| `sparse` | `Composite` | yes | latents `h = D · f` (Sparsifier on at train time) |
+| `dense` | `Composite` | yes | latents `h` (Sparsifier off — same architecture, different training mode) |
+| `topk` | `TopK` | no | top-k inside the encoder; baseline SAE |
+| `sparse-weighted` | `CompositeWeighted` (retired, load-only) | yes | — |
 
-`mixed` is the production AE. Each variant lives in [src/autoencoders/v2/](src/autoencoders/v2/).
+Each class implements `encode(x) → latent` + `reconstruction(latent, x) → (recon_sq, cross, target)`. The parent owns the loss assembly and Hoyer regularizer; the triple unifies bilinear (target = ‖x‖⁴) with vector-recon TopK (target = ‖x‖²) under a single `loss_fn`.
+
+`Composite` registers under `kind="sparse"` with `aliases=("dense",)` — same forward, the kind tag in the save name distinguishes the training mode.
 
 ## Analysis
 
@@ -110,86 +115,79 @@ Required env / config: `rclone` configured with an `r2:` remote, `wrangler` auth
 
 ## Paper experiments
 
-All at Qwen3.5-0.8B unless noted, `steps=1024`, `data.batch_size=32`, default `penalty=0.1` and `nnz=0.001` from the yaml. Each 1024-step run is ~15 min on a 4080.
+All at Qwen3.5-0.8B unless noted, `steps=1024`, `data.batch_size=32`, default `penalty=0.1` and `nnz=0.001` from the yaml. Each 1024-step run is ~15 min on a 4080. **Always train via Hydra (multirun where possible)** and pass `project=bae` so the run logs to wandb. Don't write ad-hoc shell scripts; the bash loops below exist purely because Hydra interpolation can't zero-pad `${layer}` into the activations path.
 
-### Sweeps figure
-
-The two-panel figure rendered by [src/figures/sweeps.py](src/figures/sweeps.py) needs three things:
-
-1. Per-layer activation caches (only layer 18 currently exists).
-2. Layer-sweep checkpoints — 3 kinds × 12 layers.
-3. Hoyer-sweep checkpoints — 2 kinds × 11 hoyer values at layer 18.
-
-The figure currently renders mock data; falls back to `LAYER_MOCK` / `HOYER_MOCK` per cell when a checkpoint or cache is missing.
-
-#### Step 1 — pre-harvest activation caches (~5.5 hr, ~16 GB each)
+### Activation caches
 
 ```bash
-for L in 0 2 4 6 8 10 12 14 16 20 22; do uv run extract layer=$L; done
+for L in 0 2 4 6 8 10 12 14 16 18 20 22; do uv run extract layer=$L; done
 ```
 
-Each cache holds `1024 × 32 × 256 ≈ 8 M` tokens — exactly enough for one 1024-step training run. Layer 18 already exists at `_activations/qwen3.5-0.8b-l18-mlp/`.
+Each cache holds `1024 × 32 × 256 ≈ 8 M` tokens — exactly enough for one 1024-step training run. Pre-harvested for every layer used downstream.
 
-#### Step 2 — layer sweep (3 kinds × 12 layers = 36 runs; `promote=true` auto-archives each)
+### Layer sweep — `figures/layers.py` ([src/figures/layers.py](src/figures/layers.py))
 
-The `activations=` path varies per layer, so the outer loop is bash and the inner sweep is hydra `--multirun` on `kind`:
+Four kinds × 12 layers, NMSE per layer. Outer bash for `layer`, inner Hydra `--multirun` over kinds:
 
 ```bash
 for L in 0 2 4 6 8 10 12 14 16 18 20 22; do
   PAD=$(printf "%02d" $L)
   uv run train --multirun \
     layer=$L activations=_activations/qwen3.5-0.8b-l${PAD}-mlp \
-    autoencoder.kind=mixed,vanilla,topk \
-    autoencoder.expansion=16 autoencoder.bottleneck=8 autoencoder.hoyer=0.3 autoencoder.k=64 \
+    autoencoder.kind=sparse,identity,dense \
+    autoencoder.d_hidden=16384 autoencoder.d_latent=8192 autoencoder.hoyer=0.3 \
+    'autoencoder.tags=[lsweep]' project=bae promote=true
+done
+
+# topk SAE baseline — separate multirun because it ignores d_hidden/hoyer and needs k
+for L in 0 2 4 6 8 10 12 14 16 18 20 22; do
+  PAD=$(printf "%02d" $L)
+  uv run train layer=$L activations=_activations/qwen3.5-0.8b-l${PAD}-mlp \
+    autoencoder.kind=topk autoencoder.d_latent=8192 autoencoder.k=32 autoencoder.hoyer=0 \
     'autoencoder.tags=[lsweep]' project=bae promote=true
 done
 ```
 
-`vanilla` and `topk` ignore the params they don't need (`bottleneck` / `k` / `hoyer` respectively); each kind saves to `<kind>-v2-l<NN>-...-lsweep` and mirrors to `_weights/qwen3.5-0.8b/production/`.
+Saves to `<kind>-l<NN>-x16-b8-h3e-1-lsweep` (Composite) / `identity-l<NN>-x8-h3e-1-lsweep` / `topk-l<NN>-x8-k32-h0-lsweep` and mirrors to `production/`.
 
-#### Step 3 — hoyer sweep at layer 18 (2 kinds × 11 hoyers = 22 runs, ~5.5 hr; auto-promoted)
+### Pareto + similarity figures ([src/figures/pareto.py](src/figures/pareto.py), [src/figures/similarity.py](src/figures/similarity.py))
+
+α-sweep at layer 18: `sparse` at 2× expansion, `dense` and `identity` at 1× expansion, all 11 hoyer values:
 
 ```bash
-# Mixed
 uv run train --multirun \
   activations=_activations/qwen3.5-0.8b-l18-mlp \
-  autoencoder.kind=mixed autoencoder.expansion=16 autoencoder.bottleneck=8 \
+  autoencoder.kind=sparse autoencoder.d_hidden=16384 autoencoder.d_latent=8192 \
+  autoencoder.hoyer=0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0 \
+  'autoencoder.tags=[hsweep2x]' project=bae promote=true
+
+uv run train --multirun \
+  activations=_activations/qwen3.5-0.8b-l18-mlp \
+  autoencoder.kind=dense autoencoder.d_hidden=16384 autoencoder.d_latent=8192 \
   autoencoder.hoyer=0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0 \
   'autoencoder.tags=[hsweep]' project=bae promote=true
 
-# Vanilla
 uv run train --multirun \
   activations=_activations/qwen3.5-0.8b-l18-mlp \
-  autoencoder.kind=vanilla autoencoder.expansion=16 \
+  autoencoder.kind=identity autoencoder.d_latent=16384 \
   autoencoder.hoyer=0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0 \
   'autoencoder.tags=[hsweep]' project=bae promote=true
 ```
 
-Granularity matches `HOYERS = (0.0, 0.1, …, 1.0)` in [src/figures/sweeps.py](src/figures/sweeps.py).
+Granularity matches `HOYERS = (0.0, 0.1, …, 1.0)` in [src/figures/theme.py](src/figures/theme.py).
 
-#### Step 4 — render
-
-```bash
-uv run prepare sweeps && uv run plot sweeps   # rebuild the figure cache, then render
-```
-
-**Total budget**: pre-harvest ~5.5 hr + layer sweep ~9 hr + hoyer sweep ~5.5 hr ≈ **20 hr**.
-
-#### Conflict cleanup before launching
-
-The pre-penalty `*-hsweep` and `*-bsweep` checkpoints are still in `_weights/qwen3.5-0.8b/`. With the new naming (penalty no longer in path), the new sweeps would land on the same paths — `train.py`'s no-overwrite assert blocks. Move them aside first:
+### Render
 
 ```bash
-mkdir -p _weights/qwen3.5-0.8b/old
-mv _weights/qwen3.5-0.8b/mixed-v2-l18-*-{bsweep,esweep,hsweep} \
-   _weights/qwen3.5-0.8b/mixed-v2-l18-x16-b8-h3e-1-s{0,1,2} \
-   _weights/qwen3.5-0.8b/old/ 2>/dev/null || true
+uv run prepare layers && uv run plot layers          # GPU; eval on cached layer-batches
+uv run prepare pareto && uv run plot pareto          # GPU
+uv run prepare similarity && uv run plot similarity  # GPU; pairwise B_k Frobenius
+uv run prepare feature && uv run plot feature        # CPU; reads an existing manifold dump
 ```
 
-### Other sweeps (deferred)
+`prepare` is the only step that touches the GPU; `plot` reads the figure cache and is GPU-free. Re-rendering after a palette / layout edit doesn't need a re-`prepare`.
 
-- **Architecture sweep** (`esweep` / `bsweep`) — paused; sweeps figure doesn't need it. Old commands at git history.
-- **Seed sweep** (`s0` / `s1` / `s2`) — paused until sweeps figure is locked.
+**Approximate budget**: pre-harvest ~5.5 hr + layer sweep ~12 hr + α-sweep (3 kinds × 11 = 33 runs) ~8 hr ≈ **25 hr** end-to-end.
 
 ## Privileged weights
 
@@ -199,22 +197,22 @@ Currently archived:
 
 | Path | Run | MSE | Notes |
 | --- | --- | --- | --- |
-| `_weights/qwen3.5-0.8b/production/mixed-v2-l18-x16-b8-h3e-1/` | 8192 steps × batch=64, hoyer=0.3, nnz=0.001 | 0.352 | Pre-penalty production baseline. |
+| `_weights/qwen3.5-0.8b/production/sparse-l18-x16-b8-h3e-1/` | 8192 steps × batch=64, hoyer=0.3, nnz=0.001 | 0.352 | Production baseline. |
 
-The new long-form run with the closed-form decorrelation penalty (see [artifacts/reports/twins.md](artifacts/reports/twins.md)) — drop-in for the production checkpoint above, ready to launch:
+Long-form run with the closed-form decorrelation penalty:
 
 ```bash
 uv run train \
   activations=_activations/qwen3.5-0.8b-l18-mlp \
-  autoencoder.kind=mixed \
-  autoencoder.expansion=16 autoencoder.bottleneck=8 \
+  autoencoder.kind=sparse \
+  autoencoder.d_hidden=16384 autoencoder.d_latent=8192 \
   autoencoder.hoyer=0.3 autoencoder.penalty=0.1 \
   sparsifier.nnz=0.001 \
   data.batch_size=64 steps=8192 \
   project=bae promote=true
 ```
 
-Saves to `_weights/qwen3.5-0.8b/mixed-v2-l18-x16-b8-h3e-1-p1e-1/` and copies to `production/` on completion. ETA ~2:15 hr on a 4080.
+ETA ~2:15 hr on a 4080.
 
 To promote any other checkpoint manually:
 
@@ -240,8 +238,11 @@ src/
   autoencoders/
     base.py            Config + Autoencoder ABC + save/load + canonicalize
     paths.py           canonical artifact paths
-    v2/                production AEs (mixed, vanilla, combined, ordered, topk)
-    utils/             cache, sparsifier, density / tiled bilinear products, hooks
+    composite.py       Composite (kind="sparse", aliases=("dense",))
+    primitive.py       Primitive (kind="identity")
+    topk.py            TopK SAE baseline
+    experimental/      retired kinds — load-only fallback (e.g. sparse-weighted)
+    utils/             cache, sparsifier, hooks
   analysis/manifold.py per-composite eigvec projections + intensity + h
   cli/                 train, extract, dashboard, prepare, plot, refine entrypoints
   figures/             paper figure modules

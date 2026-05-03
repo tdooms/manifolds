@@ -1,10 +1,11 @@
 """Reconstruction error per layer — grouped bars across the lsweep checkpoints.
 
 Four bars per layer: ``dense`` (Composite, sparsifier off), ``sparse`` (Composite,
-sparsifier on), ``identity`` (no D bottleneck), and ``topk`` (k=64 SAE baseline).
-The topk bar is internally stacked: lower segment is the *raw* TopK MSE, the lighter
-upper segment is the paper §D correction (``s − s²/2``) bringing it into the same
-product-space units as the bilinear AEs.
+sparsifier on), ``identity`` (no D bottleneck), and ``topk`` (k=32 SAE baseline at
+sparsity matched to the bilinear nnz=0.001). The topk bar is internally stacked:
+lower segment is the *raw* TopK MSE, the lighter upper segment is the paper §D
+correction (``s − s²/2``) bringing it into the same product-space units as the
+bilinear AEs.
 """
 import pathlib
 from itertools import product
@@ -20,12 +21,13 @@ from figures import D_MODEL, EVAL_TOKENS, HOOK, MODEL_NAME
 from figures.theme import COLORS
 
 LAYERS = (0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22)
-# (kind, load-dims). Composite kinds (sparse/dense) carry d_hidden; identity/topk don't.
+# (kind, load-kwargs). Composite kinds carry d_hidden; identity/topk don't. topk is
+# trained without a Hoyer reg (k is hard-clipped); the others use hoyer=0.3.
 KINDS = (
-    ("sparse",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
-    ("identity", dict(d_latent=D_MODEL * 16)),
-    ("dense",    dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
-    ("topk",     dict(d_latent=D_MODEL * 16, k=64)),
+    ("sparse",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8, hoyer=0.3)),
+    ("identity", dict(d_latent=D_MODEL * 16, hoyer=0.3)),
+    ("dense",    dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8, hoyer=0.3)),
+    ("topk",     dict(d_latent=D_MODEL * 8, k=32, hoyer=0)),
 )
 
 
@@ -37,9 +39,9 @@ def prepare(cache_dir: pathlib.Path) -> None:
                                    model_name=MODEL_NAME, layer=layer, hook=HOOK)))[0].cuda().bfloat16()
             for layer in LAYERS}
     cols = {kind: [] for kind, _ in KINDS}
-    for (kind, dims), layer in product(KINDS, LAYERS):
+    for (kind, kw), layer in product(KINDS, LAYERS):
         ae = Autoencoder.load(MODEL_NAME, kind, layer=layer, d_model=D_MODEL,
-                              hoyer=0.3, tags=("lsweep",), **dims).cuda().bfloat16()
+                              tags=("lsweep",), **kw).cuda().bfloat16()
         ae.canonicalize()
         with torch.no_grad():
             _, m = ae.loss_fn(acts[layer], torch.zeros((), device="cuda"))
