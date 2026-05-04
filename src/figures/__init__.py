@@ -21,7 +21,7 @@ opt_einsum.strategy = "auto-hq"                                             # bi
 FIGS = pathlib.Path("artifacts/figures")
 CACHE = FIGS / "cache"
 FORMATS = ("pdf", "png")
-FIGURES = ("feature", "layers", "pareto", "similarity")                     # drives `--list`
+FIGURES = ("composites", "feature", "layers", "pareto", "similarity")       # drives `--list`
 
 # Eval rig — single source of truth, every figure imports as needed.
 MODEL_NAME = "Qwen/Qwen3.5-0.8B"

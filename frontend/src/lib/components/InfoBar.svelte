@@ -9,9 +9,9 @@
     const id = m.composite_id;
     const x = idx.importance[id] * idx.ids.length;
     const fmtX = x >= 10 ? x.toFixed(0) : x >= 1 ? x.toFixed(1) : x >= 0.01 ? x.toFixed(2) : x.toExponential(1);
-    const sq = m.eigvals.map((v) => v * v).sort((a, b) => b - a);
-    const total = sq.reduce((s, v) => s + v, 0);
-    const captured = ((sq[0] + sq[1] + sq[2]) / total) * 100;
+    const abs = m.eigvals.map(Math.abs).sort((a, b) => b - a);
+    const total = abs.reduce((s, v) => s + v, 0);
+    const captured = ((abs[0] + abs[1] + abs[2]) / total) * 100;
     return [
       {
         label: "density",
@@ -40,24 +40,37 @@
       {
         label: "captured",
         value: `${captured.toFixed(0)}%`,
-        formula: "λ₁² + λ₂² + λ₃² over Σλ²",
-        blurb: "Share of B's Frobenius energy that lives in the three eigenvectors plotted as the 3D scatter — how faithful that picture is.",
+        formula: "(|λ₁| + |λ₂| + |λ₃|) / Σ|λ|",
+        blurb: "Share of B's spectral mass (trace norm) carried by the three eigenvectors plotted as the 3D scatter — how much of the total signal that picture explains.",
       },
     ];
   });
 </script>
 
-<header class="grid grid-cols-[auto_1fr_auto] items-center h-14 px-5 gap-5 border-b border-base-200 bg-base-100">
-  <a
-    href="{base}/"
-    class="flex items-center justify-center w-9 h-9 rounded-md text-base-content/55 hover:text-base-content hover:bg-base-200 transition-colors shrink-0"
-    aria-label="overview">
-    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none"
-         stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
-      <polyline points="9 22 9 12 15 12 15 22"/>
-    </svg>
-  </a>
+<header class="grid grid-cols-[auto_1fr] items-center h-14 px-5 gap-5 border-b border-base-200 bg-base-100">
+  <div class="flex items-center gap-3 min-w-0">
+    <a
+      href="{base}/"
+      class="flex items-center justify-center w-9 h-9 rounded-md text-base-content/55 hover:text-base-content hover:bg-base-200 transition-colors shrink-0"
+      aria-label="overview">
+      <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+        <polyline points="9 22 9 12 15 12 15 22"/>
+      </svg>
+    </a>
+    <div class="flex items-baseline gap-2.5 min-w-0 text-xs font-mono text-base-content/45">
+      <span>{BASE}</span>
+      <span class="text-base-content/20">/</span>
+      <div class="tooltip tooltip-bottom cursor-help flex min-w-0" data-tip="Autoencoder">
+        <span class="truncate">{NAME_DISPLAY}</span>
+      </div>
+      {#if stats}
+        <span class="text-base-content/20">/</span>
+        <span class="tooltip tooltip-bottom cursor-help" data-tip="Composite">{page.params.id}</span>
+      {/if}
+    </div>
+  </div>
 
   {#if stats}
     <div class="flex items-center justify-center gap-9">
@@ -82,19 +95,5 @@
         </div>
       {/each}
     </div>
-  {:else}
-    <div></div>
   {/if}
-
-  <div class="flex items-baseline gap-2.5 min-w-0 text-xs font-mono text-base-content/45 justify-self-end">
-    <span>{BASE}</span>
-    <span class="text-base-content/20">/</span>
-    <div class="tooltip tooltip-bottom cursor-help flex min-w-0" data-tip="Autoencoder">
-      <span class="truncate">{NAME_DISPLAY}</span>
-    </div>
-    {#if stats}
-      <span class="text-base-content/20">/</span>
-      <span class="tooltip tooltip-bottom cursor-help" data-tip="Composite">{page.params.id}</span>
-    {/if}
-  </div>
 </header>

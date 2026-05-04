@@ -15,14 +15,14 @@ from quimb.tensor import Tensor
 from torch import nn
 from torch.nn.utils.parametrize import is_parametrized
 
-from autoencoders.base import Autoencoder, format_hoyer
+from autoencoders.base import Autoencoder, auto_tiles, format_hoyer
 
 
 class Composite(Autoencoder, kind="sparse", aliases=("dense",)):
     def __init__(self, config) -> None:
         super().__init__(config)
-        self.tiles = config.tiles
-        self.inds = list(combinations_with_replacement(range(config.tiles), 2))
+        self.tiles = config.tiles or auto_tiles(config.d_hidden)
+        self.inds = list(combinations_with_replacement(range(self.tiles), 2))
 
         self.left = nn.Linear(config.d_model, config.d_hidden, bias=False)
         self.right = nn.Linear(config.d_model, config.d_hidden, bias=False)

@@ -34,6 +34,13 @@ def density(x: Float[Tensor, "... n"], dim: int = -1):
     return (x.norm(p=1, dim=dim) / x.norm(p=2, dim=dim).clamp_min(1e-10) - 1.0) / (n**0.5 - 1.0)
 
 
+def auto_tiles(bilinear_dim: int, budget: int = 4096) -> int:
+    """Smallest divisor of ``bilinear_dim`` that keeps each tile ≤ ``budget`` wide.
+    Tile-pair einsum needs the dim cleanly divisible; the budget caps peak memory."""
+    lo = max(math.ceil(bilinear_dim / budget), 1)
+    return next(d for d in range(lo, bilinear_dim + 1) if bilinear_dim % d == 0)
+
+
 def format_hoyer(x: float) -> str:
     """``0.3 → h3e-1``, ``0 → h0`` — 1-sig-fig scientific."""
     if x == 0:
@@ -69,9 +76,10 @@ class Config:
         self.tags = tuple(tags)
         self.k = k
         self.penalty = penalty
-        # Tiles: memory-bound knob on the bilinear-feature dim. Composite has d_hidden;
-        # Primitive/TopK don't, so fall back to d_latent.
-        self.tiles = tiles or math.ceil((d_hidden or d_latent) / 4096) or 1
+        # User override only — each AE class derives its own default in ``__init__``
+        # because the bilinear-feature dim depends on the AE (Composite uses d_hidden,
+        # Primitive uses d_latent). The tile-pair einsum requires that dim divisible by tiles.
+        self.tiles = tiles
 
 
 class Autoencoder(nn.Module):
