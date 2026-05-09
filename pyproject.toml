@@ -1,9 +1,11 @@
 [project]
 name = "bae"
 version = "0.1.0"
-description = "Bilinear Autoencoders"
+description = "Reference implementation for the bilinear autoencoder paper (anonymous NeurIPS submission)."
 readme = "README.md"
 requires-python = ">=3.13"
+license = { text = "MIT" }
+authors = [{ name = "Anonymous" }]
 
 dependencies = [
     "torch",
@@ -15,7 +17,7 @@ dependencies = [
     "huggingface_hub",
     "safetensors",
     "datasets",
-    "transformers @ git+https://github.com/huggingface/transformers.git",
+    "transformers @ git+https://github.com/huggingface/transformers.git@bbb51c83c151c3285d7f0e63ea6a68165c61cc58",  # pin to a known-good commit
     "tokenizers",
     "wandb",
     "hf_xet",
@@ -36,6 +38,8 @@ dependencies = [
     "pyarrow>=22.0.0",
     "loguru>=0.7.3",
     "kahypar",
+    "playwright>=1.50.0",
+    "imageio-ffmpeg>=0.6.0",
 ]
 
 [project.optional-dependencies]
@@ -50,7 +54,7 @@ select = ["E", "W", "F", "I", "N", "UP", "B", "SIM", "PERF", "RUF"]
 ignore = [
     "E731",                 # lambda assignments are sometimes legit
     "B008",                 # function call in default arg (field(default_factory=...) etc.)
-    "N803",                 # function args may keep math-convention names; locals must be lowercase
+    "N803", "N806",         # math-convention names (L, R, D for matrices) at args and locals
     "RUF001", "RUF002", "RUF003",  # ambiguous-unicode checks — math symbols (×, λ, ⟂) are intentional
     "RUF012",               # mutable class default — research code, fine
     "SIM108",               # ternary-over-if — sometimes the if reads better
@@ -60,16 +64,15 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "**/__init__.py"            = ["F401", "F403"]
-"src/autoencoders/experimental/*" = ["F401", "F841", "E741", "F541", "E501"]   # retired v0 code, frozen
-"workspace/transient/*"     = ["E402", "E741", "F541", "E501"]         # interactive scripts
 "tests/*"                   = ["E741"]
 
 [project.scripts]
 train = "cli.train:main"
 extract = "cli.extract:main"
-prepare = "cli.prepare:main"
-plot = "cli.plot:main"
+figure = "cli.figure:main"
 dashboard = "cli.dashboard:main"
+cluster = "cli.cluster:main"
+record = "cli.record:main"
 refine = "cli.refine:main"
 
 [build-system]
