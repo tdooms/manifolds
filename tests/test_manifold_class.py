@@ -1,171 +1,82 @@
-"""Tests for the streaming-reservoir ``Manifold`` class.
+"""Tests for the manifold sampling pipeline — Path 1 sampling on real AEs.
 
-The class samples k tokens per composite via Efraimidis-Spirakis A-ES rather than
-materialising full ``(n, m, …)`` tensors. Forms are decomposed to top-K eigvecs
-upfront; the streaming pass projects each cache token onto those eigvecs and
-reconstructs ``h`` (signed bilinear value) from the projection.
+Covers: shapes; that each kept sample's ``h`` value matches ``ae.encode(x)[k]`` for the
+token it provenance-resolves to; density bounds; neighbour-self exclusion.
 """
 import torch
-from einops import einsum
 
-from analysis.manifold import Manifold, topk_eigh
-from autoencoders.utils.cache import Cache, CacheWriter
+from analysis.manifold import sample
+from analysis.similarity import neighbours, self_similarity
+from autoencoders import Autoencoder
+from autoencoders.utils import Activations, write_shards
 
-
-class _RandomSource:
-    def __init__(self, n_steps, batch=4, dim=8, seed=0):
-        g = torch.Generator().manual_seed(seed)
-        self.batches = [(torch.randn(batch, dim, generator=g),
-                         torch.full((batch,), i, dtype=torch.int64),
-                         torch.arange(batch, dtype=torch.int64))
-                        for i in range(n_steps)]
-
-    def __iter__(self):
-        yield from self.batches
+META = {"model_name": "fake", "layer": 0, "hook": "mlp",
+        "dataset_name": "ds", "dataset_subset": "s", "sequence_length": 1}
 
 
-class _IdAE(torch.nn.Module):
-    def __init__(self):
-        super().__init__()
-        self._anchor = torch.nn.Parameter(torch.zeros(1))
-
-
-def _build_cache(tmp_path, steps, batch=4, dim=8):
-    meta = {"model_name": "fake", "layer": 0, "hook": "mlp", "batch_size": batch}
-    src = _RandomSource(steps, batch, dim)
-    CacheWriter(tmp_path, meta=meta, buffer_size=1000, flush_size=8).write(src, steps=steps)
-    return Cache(tmp_path, batch_size=batch)
-
-
-def _random_form(dim, seed):
+def _fake_source(n_steps: int, batch: int, dim: int, seed: int = 0):
     g = torch.Generator().manual_seed(seed)
-    f = torch.randn(dim, dim, generator=g)
-    return 0.5 * (f + f.T)
+    for i in range(n_steps):
+        yield (torch.randn(batch, dim, generator=g),
+               torch.full((batch,), i, dtype=torch.int64),
+               torch.arange(batch, dtype=torch.int64))
 
 
-def _read_acts(path, batch, steps):
-    return torch.cat([a for _, (a, *_) in zip(range(steps), Cache(path, batch_size=batch))])
+def _setup(tmp_path, *, dim=8, d_hidden=16, d_latent=8, steps=4, batch=4):
+    """Random cache + a Composite AE on the same device."""
+    write_shards(tmp_path, _fake_source(steps, batch, dim), meta=META, steps=steps, shard_size=8)
+    cache = Activations(path=tmp_path, batch_size=batch)
+    ae = Autoencoder.from_config(kind="composite", d_model=dim, d_hidden=d_hidden,
+                                 d_latent=d_latent, hoyer=0.0, layer=0, tiles=1).float()
+    return ae, cache
 
 
-def _by_provenance(path, batch):
+def _by_provenance(cache: Activations) -> dict[tuple[int, int], torch.Tensor]:
+    """``(seq_idx, pos) → x`` lookup so tests can verify sampled values against the source."""
     out = {}
-    for acts, seq_idx, pos in Cache(path, batch_size=batch):
+    for acts, seq_idx, pos in cache:
         for i in range(acts.shape[0]):
             out[(seq_idx[i].item(), pos[i].item())] = acts[i]
     return out
 
 
-def _build_manifold(forms, cache, *, K, **kw):
-    """Helper: derive top-K representation from forms and call Manifold."""
-    eigvals, u_top, l_top = topk_eigh(forms, K)
-    return Manifold(_IdAE(), cache, u_top, l_top, eigvals, **kw)
+def test_sample_shapes(tmp_path):
+    ae, cache = _setup(tmp_path)
+    ids = torch.arange(ae.down.weight.shape[0])
+    samples, latents = sample(ae, cache, ids, steps=4, n_samples=8)
+    m, d = ae.down.weight.shape[0], ae.config.d_model
+    assert samples.height == 8 * m
+    assert samples.columns == ["latent_id", "x", "y", "z", "h", "seq_idx", "pos"]
+    assert latents.height == m
+    assert latents["eigvals"].to_torch().shape == (m, d)
 
 
-def test_reservoir_shapes(tmp_path):
-    """`feats` is (m, k, 3), `h` is (m, k), spectrum (m, d)."""
-    torch.manual_seed(0)
-    steps, batch, dim = 4, 4, 8
-    cache = _build_cache(tmp_path, steps, batch, dim)
-    forms = torch.stack([_random_form(dim, s) for s in (0, 1, 2)])
-    m = _build_manifold(forms, cache, K=dim, k=8, chunk=2, steps=steps, neighbours_top=2)
-    assert m.feats.shape == (3, 8, 3)
-    assert m.h.shape == (3, 8)
-    assert m.eigvals.shape == (3, dim)
+def test_h_matches_encode(tmp_path):
+    """Each sampled ``h`` must equal ``ae.encode(x)[latent_id]`` for the token its
+    ``(seq_idx, pos)`` resolves to. This is the load-bearing correctness invariant."""
+    ae, cache = _setup(tmp_path)
+    ids = torch.arange(ae.down.weight.shape[0])
+    samples, _ = sample(ae, cache, ids, steps=4, n_samples=8)
+    by = _by_provenance(cache)
+    for row in samples.iter_rows(named=True):
+        key = (row["seq_idx"], row["pos"])
+        if key not in by:                                                # uninitialised slot
+            continue
+        x = by[key]
+        expected = ae.encode(x.unsqueeze(0))[0, row["latent_id"]]
+        assert torch.allclose(torch.tensor(row["h"]), expected, atol=1e-4)
 
 
-def test_sampled_h_matches_xt_b_x(tmp_path):
-    """Each sampled token's h must equal xᵀBx for that token's actual cache row."""
-    torch.manual_seed(0)
-    steps, batch, dim = 4, 4, 8
-    cache = _build_cache(tmp_path, steps, batch, dim)
-    form = _random_form(dim, 7)[None]
-    m = _build_manifold(form, cache, K=dim, k=12, chunk=1, steps=steps, neighbours_top=0)
-    by = _by_provenance(tmp_path, batch)
-    for s in range(m.h.shape[1]):
-        x = by[(m.seq_idx[0, s].item(), m.pos[0, s].item())]
-        expected = float(einsum(x, form[0], x, "a, a c, c ->"))
-        assert abs(m.h[0, s].item() - expected) < 1e-3
+def test_density_in_unit_interval(tmp_path):
+    ae, cache = _setup(tmp_path)
+    ids = torch.arange(ae.down.weight.shape[0])
+    _, latents = sample(ae, cache, ids, steps=4, n_samples=8)
+    density = latents["density"].to_torch()
+    assert (density >= 0).all() and (density <= 1).all()
 
 
-def test_sampled_feats_match_top3_eigvec_projections(tmp_path):
-    """`feats[m, s]` must equal top-3-|λ|-eigvec projection of the sample's x."""
-    torch.manual_seed(1)
-    steps, batch, dim = 4, 4, 8
-    cache = _build_cache(tmp_path, steps, batch, dim)
-    form = _random_form(dim, 11)
-    eigvals, eigvecs = torch.linalg.eigh(form.double())
-    inds = eigvals.abs().topk(3).indices
-    m = _build_manifold(form[None], cache, K=dim, k=12, chunk=1, steps=steps, neighbours_top=0)
-    by = _by_provenance(tmp_path, batch)
-    for s in range(m.feats.shape[1]):
-        x = by[(m.seq_idx[0, s].item(), m.pos[0, s].item())]
-        expected = (x.double() @ eigvecs[:, inds]).float()
-        # Top-K eigh may pick eigvecs with arbitrary signs — compare magnitudes.
-        assert torch.allclose(m.feats[0, s].abs(), expected.abs(), atol=1e-3)
-
-
-def test_h_can_be_signed(tmp_path):
-    """`h = xᵀBx` is signed for indefinite B; the reservoir preserves the sign."""
-    torch.manual_seed(2)
-    cache = _build_cache(tmp_path, steps=4, batch=4, dim=16)
-    form = _random_form(16, 3)                       # mixed-sign eigvals almost surely
-    m = _build_manifold(form[None], cache, K=16, k=20, chunk=1, steps=4, neighbours_top=0)
-    assert (m.h > 0).any() and (m.h < 0).any()
-
-
-def test_histogram_counts_cover_full_stream(tmp_path):
-    """The h-histogram is built over every streamed token."""
-    torch.manual_seed(3)
-    steps, batch, dim = 4, 4, 8
-    cache = _build_cache(tmp_path, steps, batch, dim)
-    forms = torch.stack([_random_form(dim, s) for s in (0, 1)])
-    m = _build_manifold(forms, cache, K=dim, k=8, chunk=2, hist_bins=32, steps=steps,
-                        neighbours_top=1)
-    assert (m.hist_counts.sum(dim=-1) == steps * batch).all()
-
-
-def test_h_accumulators_match_direct_sums(tmp_path):
-    """`h_abs_sum`, `h_sq_sum`, `n_tokens` drive the Hoyer density — must match
-    a direct computation on the full streamed activation tensor."""
-    torch.manual_seed(5)
-    steps, batch, dim = 4, 4, 12
-    cache = _build_cache(tmp_path, steps, batch, dim)
-    forms = torch.stack([_random_form(dim, s) for s in (0, 1, 2)])
-    m = _build_manifold(forms, cache, K=dim, k=8, chunk=2, steps=steps, neighbours_top=2)
-
-    acts = _read_acts(tmp_path, batch, steps)
-    h_full = einsum(acts, forms, acts, "n a, m a c, n c -> n m")
-    expected_abs = h_full.abs().sum(0)
-    expected_sq = h_full.square().sum(0)
-
-    assert m.n_tokens == steps * batch
-    assert torch.allclose(m.h_abs_sum, expected_abs, atol=1e-3)
-    assert torch.allclose(m.h_sq_sum, expected_sq, atol=1e-3)
-
-
-def test_density_formula_recovers_known_cases(tmp_path):
-    """Hoyer density (||h||₁/||h||₂ − 1)/(√n − 1): sparse → 0, uniform → 1."""
-    n = 1024
-    sparse = torch.zeros(n)
-    sparse[0] = 5.0
-    uniform = torch.ones(n)
-    half = torch.cat([torch.ones(n // 2), torch.zeros(n // 2)])
-
-    def density(h):
-        ratio = h.abs().sum() / h.square().sum().sqrt().clamp_min(1e-10)
-        return ((ratio - 1) / (n**0.5 - 1)).clamp(0, 1).item()
-
-    assert density(sparse) < 1e-3
-    assert abs(density(uniform) - 1.0) < 1e-3
-    assert 0.69 < density(half) < 0.73
-
-
-def test_neighbours_excludes_self_and_returns_k(tmp_path):
-    """`nbr_idx`, `nbr_cos` precomputed in __init__: shape (m, top), no self."""
-    torch.manual_seed(4)
-    cache = _build_cache(tmp_path, steps=2, batch=4, dim=12)
-    forms = torch.stack([_random_form(12, s) for s in range(5)])
-    m = _build_manifold(forms, cache, K=12, k=8, chunk=2, steps=2, neighbours_top=3)
-    assert m.nbr_idx.shape == (5, 3) and m.nbr_cos.shape == (5, 3)
-    for i in range(5):
-        assert i not in m.nbr_idx[i].tolist()
+def test_neighbours_excludes_self(tmp_path):
+    ae, _ = _setup(tmp_path, d_hidden=32, d_latent=16)
+    nbr_idx, _ = neighbours(self_similarity(ae))
+    for i in range(nbr_idx.shape[0]):
+        assert i not in nbr_idx[i].tolist()

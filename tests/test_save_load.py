@@ -5,18 +5,17 @@ import pytest
 import torch
 from safetensors.torch import load_model
 
-from autoencoders import Autoencoder
+from autoencoders import WEIGHTS, Autoencoder
 from autoencoders.base import Config
-from autoencoders.paths import WEIGHTS
 
 
-@pytest.mark.parametrize("kind", ["identity", "sparse", "topk"])
+@pytest.mark.parametrize("kind", ["atomic", "composite", "topk"])
 def test_save_load_roundtrip(tmp_path, monkeypatch, device, kind):
     """Redirect WEIGHTS to tmp_path so the canonical ``WEIGHTS/<base>/<name>/`` layout lands
     under the test fixture instead of the real repo's ``_weights/``."""
     monkeypatch.setattr("autoencoders.base.WEIGHTS", tmp_path)
     kw = dict(kind=kind, d_model=32, d_latent=64, hoyer=0.1, layer=0)
-    if kind == "sparse":
+    if kind == "composite":
         kw["d_hidden"] = 128
     if kind == "topk":
         kw["k"] = 8

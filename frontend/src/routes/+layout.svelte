@@ -1,25 +1,31 @@
 <script>
   import "../styles/global.css";
-  import { onNavigate } from "$app/navigation";
+  import { focusSearch } from "$lib/searchFocus";
   import InfoBar from "$lib/components/InfoBar.svelte";
 
   let { children } = $props();
 
-  // View Transitions API — cross-fade the document on landing ↔ composite.
-  // Skip composite ↔ composite: that layout already persists the WebGL scene
-  // and Manifold3D handles its own tween. Snapshotting the canvas every nav
-  // causes a GPU→CPU readback that lag-spikes the main thread.
-  onNavigate((navigation) => {
-    if (!document.startViewTransition) return;
-    const sameLayout = navigation.from?.url.pathname.startsWith("/composite/") &&
-                       navigation.to?.url.pathname.startsWith("/composite/");
-    if (sameLayout) return;
-    return new Promise((resolve) => {
-      document.startViewTransition(async () => {
-        resolve();
-        await navigation.complete;
-      });
-    });
+  // No View Transitions: the API snapshots both views at fixed times, but our
+  // /composite route's WebGL canvas takes a few RAFs to paint after mount.
+  // Snapshotting too early flickers (transparent canvas in the new snapshot);
+  // waiting longer trips the browser's transition timeout. Plain instant
+  // swap is the right call for this workload — Manifold's own composite-swap
+  // tween already covers composite-to-composite.
+
+  // App-level keyboard shortcuts. ⌘K / Ctrl+K from anywhere; "/" only when
+  // not already typing in a field. The actual focus call lives in
+  // ``InfoBar.svelte`` (the chrome owns its input); we just dispatch.
+  $effect(() => {
+    const onKey = (e) => {
+      const inField = ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault(); focusSearch();
+      } else if (e.key === "/" && !inField) {
+        e.preventDefault(); focusSearch();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   });
 </script>
 

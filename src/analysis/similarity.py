@@ -1,15 +1,20 @@
 """Per-composite Frobenius cross-Gram via tensor-network contraction. Building blocks
 for paper-Frobenius (Hilbert-Schmidt cosine) and Hungarian-aligned (matched-trace)
-similarity metrics."""
+similarity metrics.
+
+Each AE owns its TN representation via :meth:`Autoencoder.network` — see
+``Composite.network`` and ``Primitive.network`` for the polarisation diagrams. This
+module just contracts."""
 from itertools import combinations
 
 import torch
 from scipy.optimize import linear_sum_assignment
+from torch import Tensor
 from tqdm import tqdm
 
 
 @torch.no_grad()
-def cross(a, b, *, ma: str = "a", mb: str = "b") -> torch.Tensor:
+def cross(a, b, *, ma: str = "a", mb: str = "b") -> Tensor:
     """F[k, k'] = ⟨B_k_a, B_k'_b⟩_F as a (K_a, K_b) tensor."""
     return (a.network(ma) | b.network(mb)).contract(
         all, output_inds=[f"h:{ma}", f"h:{mb}"], optimize="auto-hq",
@@ -17,7 +22,33 @@ def cross(a, b, *, ma: str = "a", mb: str = "b") -> torch.Tensor:
 
 
 @torch.no_grad()
-def pairwise(aes, topk: int = 1024) -> tuple[torch.Tensor, torch.Tensor]:
+def self_similarity(ae) -> Tensor:
+    """Softened Frobenius cosine over an AE's bilinear forms. ``|F|`` ignores sign
+    cancellation; ``.sqrt()`` after cosine-norm tames the high tail (rank-2-ish forms
+    otherwise read as harshly distant)."""
+    F = cross(ae, ae).abs()
+    norms = F.diag().sqrt().clamp_min(1e-12)
+    return (F / (norms[:, None] * norms[None, :])).sqrt()
+
+
+def neighbours(sim: Tensor, k: int = 20) -> tuple[Tensor, Tensor]:
+    """Top-k similar latents per row, self excluded. ``(indices, similarities)``."""
+    s = sim.clone().fill_diagonal_(-1)
+    top = s.topk(min(k, s.shape[0] - 1), dim=-1)
+    return top.indices, top.values
+
+
+def umap_layout(sim: Tensor, n_neighbors: int = 15) -> Tensor:
+    """2D UMAP on the precomputed ``1 - sim`` distance. Returns ``(m, 2)``."""
+    from umap import UMAP
+    d = (1 - sim).cpu().numpy()
+    n = min(n_neighbors, d.shape[0] - 1)
+    return torch.from_numpy(UMAP(n_components=2, metric="precomputed",
+                                 random_state=0, n_neighbors=n).fit_transform(d))
+
+
+@torch.no_grad()
+def pairwise(aes, topk: int = 1024) -> tuple[Tensor, Tensor]:
     """(frobenius, hungarian) similarity matrices over an AE list. One cross-Gram per pair.
 
     * **Frobenius**: ``2·‖F_ab‖_F / (‖F_aa‖_F + ‖F_bb‖_F)`` — Hilbert-Schmidt cosine.

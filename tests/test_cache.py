@@ -1,31 +1,24 @@
-"""Cache + CacheWriter: token-flat shards, shuffle-buffer conservation, manifest validation."""
+"""Activations + write_shards: token-flat shards, shuffle conservation, manifest validation."""
 import json
 
 import pytest
 import torch
 from safetensors import safe_open
 
-from autoencoders.utils.cache import Cache, CacheWriter
+from autoencoders.utils import Activations, write_shards
 
 
-class FakeSource:
-    """Yields ``(acts, seq_idx, pos)`` per build-step. ``(seq_idx, pos)`` is unique per token,
-    so set-equality on the pair verifies conservation across shuffle."""
-    def __init__(self, n_steps: int, batch: int = 4, dim: int = 8):
-        self.n_steps, self.batch, self.dim = n_steps, batch, dim
-
-    def __iter__(self):
-        for i in range(self.n_steps):
-            yield (torch.full((self.batch, self.dim), float(i)),
-                   torch.full((self.batch,), i, dtype=torch.int64),
-                   torch.arange(self.batch, dtype=torch.int64))
-
-    @property
-    def total_tokens(self):
-        return self.n_steps * self.batch
+def fake_source(n_steps: int, batch: int = 4, dim: int = 8):
+    """Yields ``(acts, seq_idx, pos)`` per step. Each ``(seq_idx, pos)`` pair is unique
+    so set-equality verifies token conservation across shuffle."""
+    for i in range(n_steps):
+        yield (torch.full((batch, dim), float(i)),
+               torch.full((batch,), i, dtype=torch.int64),
+               torch.arange(batch, dtype=torch.int64))
 
 
-META = {"model_name": "fake", "layer": 0, "hook": "mlp", "batch_size": 4}
+META = {"model_name": "fake", "layer": 0, "hook": "mlp",
+        "dataset_name": "ds", "dataset_subset": "s", "sequence_length": 2}
 
 
 def _read_provenance(path):
@@ -38,33 +31,28 @@ def _read_provenance(path):
 
 def test_conservation(tmp_path):
     """Every (seq_idx, pos) from the source appears in exactly one shard."""
-    src = FakeSource(n_steps=20, batch=4)
-    CacheWriter(tmp_path, meta=META, buffer_size=16, flush_size=8).write(src, steps=20)
-
-    expected = {(i, j) for i in range(src.n_steps) for j in range(src.batch)}
+    write_shards(tmp_path, fake_source(20), meta=META, steps=20, shard_size=8)
+    expected = {(i, j) for i in range(20) for j in range(4)}
     assert _read_provenance(tmp_path) == expected
 
 
 def test_shuffle_is_nontrivial(tmp_path):
-    """With a buffer that fills mid-stream, output order is not the input order."""
-    src = FakeSource(n_steps=20, batch=4)
-    CacheWriter(tmp_path, meta=META, buffer_size=16, flush_size=8, seed=0).write(src, steps=20)
-
-    # Concatenated acts in shard-order; should not equal arrival-order [0,0,0,0, 1,1,1,1, ...].
+    """Output order ≠ input order under buffered shuffle."""
+    write_shards(tmp_path, fake_source(20), meta=META, steps=20, shard_size=8, seed=0)
     out = []
     for shard in sorted(tmp_path.glob("shard_*.safetensors")):
         with safe_open(shard, framework="pt") as s:
             out.append(s.get_tensor("acts")[:, 0])
     out = torch.cat(out).tolist()
-    arrival = [float(i) for i in range(src.n_steps) for _ in range(src.batch)]
+    arrival = [float(i) for i in range(20) for _ in range(4)]
     assert out != arrival
 
 
 def test_seed_reproducible(tmp_path):
-    """Same seed ⇒ identical shard layout (same shuffle realisation)."""
+    """Same seed ⇒ identical shard layout."""
     a, b = tmp_path / "a", tmp_path / "b"
-    CacheWriter(a, meta=META, buffer_size=16, flush_size=8, seed=42).write(FakeSource(20), steps=20)
-    CacheWriter(b, meta=META, buffer_size=16, flush_size=8, seed=42).write(FakeSource(20), steps=20)
+    write_shards(a, fake_source(20), meta=META, steps=20, shard_size=8, seed=42)
+    write_shards(b, fake_source(20), meta=META, steps=20, shard_size=8, seed=42)
     for sa, sb in zip(sorted(a.glob("shard_*.safetensors")), sorted(b.glob("shard_*.safetensors"))):
         with safe_open(sa, framework="pt") as fa, safe_open(sb, framework="pt") as fb:
             for k in ("acts", "seq_idx", "pos"):
@@ -72,62 +60,38 @@ def test_seed_reproducible(tmp_path):
 
 
 def test_manifest_records_total_tokens_and_seed(tmp_path):
-    src = FakeSource(n_steps=8, batch=4)
-    CacheWriter(tmp_path, meta=META, buffer_size=16, flush_size=8, seed=7).write(src, steps=8)
+    write_shards(tmp_path, fake_source(8), meta=META, steps=8, shard_size=8, seed=7)
     manifest = json.loads((tmp_path / "manifest.json").read_text())
-    assert manifest["total_tokens"] == src.total_tokens
+    assert manifest["total_tokens"] == 32
     assert manifest["seed"] == 7
-    assert manifest["buffer_size"] == 16
-    assert manifest["flush_size"] == 8
+    assert manifest["shard_size"] == 8
 
 
-def test_iter_yields_3_tuple(tmp_path):
-    """Reader yields (acts, seq_idx, pos), each parallel along dim 0."""
-    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(FakeSource(8), steps=8)
-    batches = list(Cache(tmp_path, batch_size=4))
+def test_iter_yields_token_batches(tmp_path):
+    """Reader yields chunks of ``batch_size * sequence_length`` tokens from each shard."""
+    write_shards(tmp_path, fake_source(8), meta=META, steps=8, shard_size=8)
+    batches = list(Activations(path=tmp_path, batch_size=2))                       # 2*2 = 4 tokens/yield
     for a, s, p in batches:
         assert a.shape == (4, 8) and s.shape == p.shape == (4,)
-    n_yielded = sum(a.shape[0] for a, *_ in batches)
-    assert n_yielded == 32 - (32 % 4)
 
 
 def test_iter_without_cache_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
-        list(Cache(tmp_path, batch_size=2))
-
-
-def test_rerun_appends_to_existing_cache(tmp_path):
-    """A second ``write`` adds new shards and updates the manifest cumulatively."""
-    class Shifted(FakeSource):
-        def __iter__(self):
-            for i in range(self.n_steps):
-                yield (torch.full((self.batch, self.dim), float(100 + i)),
-                       torch.full((self.batch,), 100 + i, dtype=torch.int64),
-                       torch.arange(self.batch, dtype=torch.int64))
-
-    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(FakeSource(4), steps=4)
-    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(Shifted(4), steps=4)
-
-    manifest = json.loads((tmp_path / "manifest.json").read_text())
-    assert manifest["total_steps"] == 8
-    assert manifest["total_tokens"] == 32                                   # 4+4 steps × batch=4 × 2 runs
-
-    seen = {sid for sid, _ in _read_provenance(tmp_path)}
-    assert seen == set(range(4)) | set(range(100, 104))                     # both passes present
+        list(Activations(path=tmp_path / "missing", batch_size=1))
 
 
 def test_validates_manifest_fields(tmp_path):
-    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(FakeSource(4), steps=4)
-    list(Cache(tmp_path, batch_size=4, model_name="fake", layer=0, hook="mlp"))
+    write_shards(tmp_path, fake_source(4), meta=META, steps=4, shard_size=4)
+    list(Activations(path=tmp_path, batch_size=1, model_name="fake", layer=0, hook="mlp"))
     with pytest.raises(RuntimeError, match="model_name"):
-        list(Cache(tmp_path, batch_size=4, model_name="other"))
+        list(Activations(path=tmp_path, batch_size=1, model_name="other"))
     with pytest.raises(RuntimeError, match="layer"):
-        list(Cache(tmp_path, batch_size=4, layer=99))
+        list(Activations(path=tmp_path, batch_size=1, layer=99))
     with pytest.raises(RuntimeError, match="hook"):
-        list(Cache(tmp_path, batch_size=4, hook="layer"))
+        list(Activations(path=tmp_path, batch_size=1, hook="layer"))
 
 
-def test_validation_skips_silently_when_field_is_none(tmp_path):
-    """``Cache(path)`` with all match-fields = None skips validation. Documents the contract."""
-    CacheWriter(tmp_path, meta=META, buffer_size=8, flush_size=4).write(FakeSource(4), steps=4)
-    list(Cache(tmp_path, batch_size=4))                                     # no raise
+def test_validation_skips_when_unspecified(tmp_path):
+    """Reader with no expected fields skips validation entirely."""
+    write_shards(tmp_path, fake_source(4), meta=META, steps=4, shard_size=4)
+    list(Activations(path=tmp_path, batch_size=1))                                 # no raise

@@ -25,20 +25,8 @@ from torch.optim import Muon
 from tqdm import tqdm
 from transformers import AutoConfig
 
-from autoencoders import WEIGHTS, Autoencoder, base_name, cache_path
-from autoencoders.utils import Cache, LiveCache, Sparsifier
-
-
-def gauge_invariant_topk(w, k, left, right):
-    """Top-k by gauge-invariant effective contribution: ``|D[k,j]| · ‖L_j‖ · ‖R_j‖``.
-    Avoids phantom features (large D, vanishing L/R) winning the Sparsifier mask."""
-    with torch.no_grad():
-        scale = (left.norm(dim=1) * right.norm(dim=1)).to(w.dtype)
-    score = (w.abs() * scale[None, :]).flatten()
-    _, idx = score.topk(k)
-    mask = torch.zeros_like(score, dtype=w.dtype)
-    mask[idx] = 1
-    return mask.view_as(w)
+from autoencoders import WEIGHTS, Autoencoder
+from autoencoders.utils import Activations, Sparsifier
 
 
 @hydra.main(config_path="conf", config_name="train", version_base=None)
@@ -46,48 +34,29 @@ def main(cfg: DictConfig) -> None:
     opt_einsum.strategy = "auto-hq"
     torch.manual_seed(cfg.seed)                                             # AE init + any torch-side randomness
 
-    base = base_name(cfg.model_name)
+    base = cfg.model_name.lower().split("/")[-1]
     target_tokens = cfg.data.batch_size * cfg.data.sequence_length
 
+    cache = Activations(
+        path=pathlib.Path(cfg.activations) if cfg.activations else None,
+        model_name=cfg.model_name, layer=cfg.layer, hook=cfg.hook,
+        dataset=cfg.data.name, subset=cfg.data.subset,
+        seq_len=cfg.data.sequence_length, batch_size=cfg.data.batch_size,
+        seed=cfg.seed,
+    )
     if cfg.activations is None:
-        # Live mode: no disk cache. d_model and dtype come from the model config (cheap;
-        # avoids loading the full LLM just to peek). LiveCache will spin up the model on
-        # first __iter__ and reuse it; the streaming dataset is unbounded so no
-        # total_tokens assert.
-        cache = LiveCache(
-            model_name=cfg.model_name,
-            layer=cfg.layer,
-            hook=cfg.hook,
-            data_name=cfg.data.name,
-            data_subset=cfg.data.subset,
-            sequence_length=cfg.data.sequence_length,
-            seq_batch_size=cfg.data.batch_size,
-            batch_size=target_tokens,
-            seed=cfg.seed,
-        )
+        # Live mode: streaming dataset is unbounded, so no total_tokens assert. d_model/dtype
+        # come from the model config (cheap — avoids loading the full LLM just to peek).
         d_model = AutoConfig.from_pretrained(cfg.model_name).get_text_config().hidden_size
         dtype = torch.bfloat16
     else:
-        # Cache mode: validate every relevant manifest field; any mismatch crashes
-        # before training starts. The total_tokens assert ensures the loop won't run
-        # out of data mid-training.
-        cache = Cache(
-            pathlib.Path(cfg.activations),
-            batch_size=target_tokens,
-            model_name=cfg.model_name,
-            layer=cfg.layer,
-            hook=cfg.hook,
-            dataset_name=cfg.data.name,
-            dataset_subset=cfg.data.subset,
-            sequence_length=cfg.data.sequence_length,
-        )
         needed = cfg.steps * target_tokens
         assert cache.total_tokens >= needed, (
             f"cache at {cache.path} has {cache.total_tokens:,} tokens, need {needed:,} "
             f"(steps={cfg.steps} × batch={cfg.data.batch_size} × seq={cfg.data.sequence_length}). "
-            f"Run `uv run extract steps=<more> append=true` to extend."
+            f"Re-extract with more steps."
         )
-        peek_acts, _, _ = next(iter(cache))                                 # validates manifest + reads dtype
+        peek_acts, *_ = next(iter(cache))                                   # validates manifest + reads dtype
         d_model = peek_acts.shape[-1]
         dtype = peek_acts.dtype
 
@@ -106,22 +75,16 @@ def main(cfg: DictConfig) -> None:
         f"delete the directory or change `autoencoder.tags=` to differentiate this run."
     )
 
-    # Muon for 2-D weights, AdamW for 1-D (e.g. Mixed's per-composite Hoyer offset).
-    weights, scalars = [], []
-    for p in autoencoder.parameters():
-        (weights if p.dim() == 2 else scalars).append(p)
+    # Muon for 2-D weights, AdamW for 1-D scalars (e.g. Composite's per-latent Hoyer offset).
+    params = list(autoencoder.parameters())
+    weights = [p for p in params if p.dim() == 2]
+    scalars = [p for p in params if p.dim() != 2]
     optimizers = [Muon(weights, lr=cfg.muon_lr, weight_decay=0)]
     if scalars:
         optimizers.append(torch.optim.AdamW(scalars, lr=cfg.muon_lr, weight_decay=0))
 
-    sparsifier = Sparsifier(
-        autoencoder.sparsify,
-        nnz=cfg.sparsifier.nnz,
-        total_steps=cfg.steps,
-        mask_fn=lambda w, k: gauge_invariant_topk(w, k, autoencoder.left.weight, autoencoder.right.weight),
-        warmup=cfg.sparsifier.warmup,
-        finetune=cfg.sparsifier.finetune,
-    )
+    sparsifier = Sparsifier(autoencoder, nnz=cfg.sparsifier.nnz, total_steps=cfg.steps,
+                            warmup=cfg.sparsifier.warmup, finetune=cfg.sparsifier.finetune)
 
     progress = tqdm(zip(range(cfg.steps), cache), total=cfg.steps)
     device = next(autoencoder.parameters()).device
@@ -131,44 +94,43 @@ def main(cfg: DictConfig) -> None:
                       config=OmegaConf.to_container(cfg, resolve=True))
            if cfg.project else None)
 
+    scale = torch.zeros((), device=device)                                # 0-dim; reused so torch.compile won't re-spec
     for step, (acts, *_) in progress:                                       # provenance ignored at train time
         acts = acts.to(device, non_blocking=True)
-        scale = torch.tensor(min(1.0, step / max(1, cfg.warmup_steps)))     # warmup_steps=0 → scale=1 immediately
+        scale.fill_(min(1.0, step / max(1, cfg.warmup_steps)))              # warmup_steps=0 → scale=1 immediately
         loss, metrics = autoencoder.loss_fn(acts, scale)
-        assert torch.isfinite(loss), f"step {step}: non-finite loss = {loss.item()}, metrics = {metrics}"
+        assert torch.isfinite(loss), f"step {step}: non-finite loss = {loss.item()}"
 
         for opt in optimizers:
             opt.zero_grad()
         loss.backward()
 
-        params = list(autoencoder.parameters())
-        metrics["train/scale"] = scale.item()
-        metrics["train/loss"] = loss.item()
-        metrics["train/learning_rate"] = optimizers[0].param_groups[0]["lr"]
-        metrics["train/grad_norm"] = torch.nn.utils.get_total_norm([p.grad for p in params])
-        metrics["train/weight_norm"] = torch.nn.utils.get_total_norm([p.data for p in params])
-        metrics.setdefault("train/nnz", sparsifier.nnz)                     # AE-reported nnz wins (e.g. STE-mask)
-
         progress.set_description(
-            f"loss = {loss:.5f} | mse = {metrics['train/mse']:.5f} | nnz = {metrics['train/nnz']:.3f}"
+            f"loss = {loss:.5f} | mse = {metrics['mse']:.5f} | nnz = {sparsifier.nnz:.3f}"
         )
-
         if run:
-            run.log(metrics, step=step, commit=True)
+            run.log({f"train/{k}": v for k, v in metrics.items()} | {
+                "train/loss":          loss.item(),
+                "train/scale":         scale.item(),
+                "train/learning_rate": optimizers[0].param_groups[0]["lr"],
+                "train/nnz":           sparsifier.nnz,
+                "train/grad_norm":     torch.nn.utils.get_total_norm([p.grad for p in params]).item(),
+                "train/weight_norm":   torch.nn.utils.get_total_norm([p.data for p in params]).item(),
+            }, step=step, commit=True)
 
         for opt in optimizers:
             opt.step()
         sparsifier.step()
 
     sparsifier.freeze()
-    autoencoder.save(cfg.model_name, push_to_hub=cfg.push_to_hub)
-
+    saved = autoencoder.save(cfg.model_name)
+    if cfg.push_to_hub:
+        autoencoder.push(cfg.model_name)
     if cfg.promote:                                                         # immutable privileged copy
-        src = WEIGHTS / base / autoencoder.name
         dst = WEIGHTS / base / "production" / autoencoder.name
         if dst.exists():
             shutil.rmtree(dst)
-        shutil.copytree(src, dst)
+        shutil.copytree(saved, dst)
 
     if run:
         artifact = wandb.Artifact(autoencoder.name, type="autoencoder", metadata=vars(autoencoder.config))

@@ -5,10 +5,10 @@ import torch
 from autoencoders import Autoencoder
 
 KINDS = (
-    dict(kind="identity", d_latent=128),
-    dict(kind="sparse",   d_latent=128, d_hidden=256),
-    dict(kind="dense",    d_latent=128, d_hidden=256),
-    dict(kind="topk",     d_latent=128, k=8),
+    dict(kind="atomic",    d_latent=128),
+    dict(kind="composite", d_latent=128, d_hidden=256),
+    dict(kind="quadratic", d_latent=128, d_hidden=256),
+    dict(kind="topk",      d_latent=128, k=8),
 )
 
 

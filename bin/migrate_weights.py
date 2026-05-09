@@ -1,20 +1,30 @@
 """One-shot migration of pre-refactor checkpoint folders to the new layout.
 
-Per checkpoint folder ``<...>/<kind>-v2-<rest>`` (or post-pass-1 ``<old-kind>-<rest>``):
-    - Rename old kind segment in folder name: ``mixed`` → ``sparse``, ``vanilla`` →
-      ``identity``, ``mixed-weighted`` → ``sparse-weighted``, ``mixed-decorr`` →
-      ``sparse-decorr``. Drop the ``-v2-`` segment if still present.
-    - Rewrite ``config.json``:
-        d_hidden = d_model * expansion          # Composite (sparse/dense/sparse-weighted) only
+Renames map directly to the *current* kind names (``composite``/``quadratic``/``atomic``/
+``topk``), so a checkpoint at any point in the rename history converges in one pass:
+
+    pre-refactor              first pass            current
+    ──────────────            ──────────            ───────
+    mixed-v2-l*  ─┐                                  ┌─►  composite-l*
+    sparse-l*    ─┴─►  composite-l*  ─────────────┐  │
+    vanilla-v2-l* ─┐                              │  │
+    identity-l*   ─┴─►  atomic-l*  ───────────────┼──┴─►  atomic-l*
+    dense-l*     ──────►  quadratic-l*  ──────────┴──────►  quadratic-l*
+    mixed-weighted-v2-l*  ──►  composite-weighted-l*
+    mixed-decorr-v2-l*    ──►  composite-decorr-l* (load-only orphan)
+
+Per folder:
+    - Rename folder + rewrite ``config.json``:
+        d_hidden = d_model * expansion          # Composite (composite/quadratic/...) only
         d_latent = d_model * (bottleneck if Composite else expansion)
         kind     = renamed per the table above
         drop:    version, expansion, bottleneck, hoyer_w
         keep:    layer, d_model, hoyer, hook, tags, tiles, k, penalty
 
-After the rename pass, walks every ``identity``/``topk`` folder under ``_weights/<base>/``
+After the rename pass, walks every ``atomic``/``topk`` folder under ``_weights/<base>/``
 (and ``production/``) and patches ``model.safetensors`` to include an ``offset`` tensor of
 zeros sized ``(d_latent,)``. The new uniform ``loss_fn`` reads ``self.offset`` for every
-kind; old identity/topk checkpoints predate the parameter so strict-load fails without it.
+kind; old atomic/topk checkpoints predate the parameter so strict-load fails without it.
 
 Walks every immediate subfolder of ``_weights/<base>/`` (and ``production/``) plus
 ``artifacts/manifolds/<base>/`` (also has ``production/``). Idempotent — re-runs are
@@ -28,16 +38,23 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-# Old → new kind names. Identity-mapped kinds (dense, topk) absent.
+# Old → current kind names. Identity-mapped kinds (composite/quadratic/atomic/topk) absent.
 KIND_RENAME = {
-    "mixed":          "sparse",
-    "vanilla":        "identity",
-    "mixed-weighted": "sparse-weighted",
-    "mixed-decorr":   "sparse-decorr",
+    # Pre-refactor names (mixed-v2-...) → current.
+    "mixed":          "composite",
+    "vanilla":        "atomic",
+    "mixed-weighted": "composite-weighted",
+    "mixed-decorr":   "composite-decorr",
+    # Intermediate names (the refactor that briefly used sparse/dense/identity).
+    "sparse":          "composite",
+    "dense":           "quadratic",
+    "identity":        "atomic",
+    "sparse-weighted": "composite-weighted",
+    "sparse-decorr":   "composite-decorr",
 }
-COMPOSITE_KINDS = {"sparse", "dense", "sparse-weighted", "sparse-decorr"}
-KNOWN_KINDS = COMPOSITE_KINDS | {"identity", "topk"}                        # registered + sparse-decorr (load-only)
-OFFSETLESS_KINDS = {"identity", "topk"}
+COMPOSITE_KINDS = {"composite", "quadratic", "composite-weighted", "composite-decorr"}
+KNOWN_KINDS = COMPOSITE_KINDS | {"atomic", "topk"}                          # registered + composite-decorr (load-only)
+OFFSETLESS_KINDS = {"atomic", "topk"}
 
 
 def _rename_folder_segment(name: str) -> str:
@@ -182,6 +199,68 @@ def walk_offsets(root: pathlib.Path, apply: bool) -> None:
                 inject_offset(folder, apply)
 
 
+def migrate_figure_caches(repo: pathlib.Path, apply: bool) -> None:
+    """Rename per-kind cache files (pareto/<kind>.feather, similarity/<kind>.safetensors)
+    and rewrite the column names inside layers*/layers.feather. Goes via tmp + atomic
+    rename to avoid the polars/safetensors mmap-then-write footgun."""
+    cache = repo / "artifacts" / "figures" / "cache"
+    if not cache.exists():
+        return
+    print()
+    # Per-kind cache files: rename file in place if its stem is an old kind.
+    for d in sorted(cache.iterdir()):
+        if not d.is_dir():
+            continue
+        for f in sorted(d.iterdir()):
+            if f.suffix not in (".feather", ".safetensors"):
+                continue
+            new_name = KIND_RENAME.get(f.stem)
+            if new_name is None:
+                continue
+            dst = f.with_name(new_name + f.suffix)
+            print(f"figure cache rename: {f.relative_to(repo)} -> {dst.name}")
+            if apply and not dst.exists():
+                f.rename(dst)
+    # Rewrite the layers*/layers.feather column names — use polars + tmp + replace.
+    try:
+        import polars as pl
+    except ImportError:
+        return
+    for f in sorted(cache.glob("layers*/layers.feather")):
+        df = pl.read_ipc(f)
+        rename = {old: new for old, new in KIND_RENAME.items() if old in df.columns}
+        if not rename:
+            continue
+        print(f"layers.feather columns: {f.relative_to(repo)}: {rename}")
+        if apply:
+            tmp = f.with_suffix(".feather.tmp")
+            df.rename(rename).write_ipc(tmp, compat_level=pl.CompatLevel.oldest())
+            tmp.replace(f)
+
+
+def migrate_frontend_manifest(repo: pathlib.Path, apply: bool) -> None:
+    """Rewrite ``frontend/src/lib/manifest.json`` if it points at an old kind prefix."""
+    p = repo / "frontend" / "src" / "lib" / "manifest.json"
+    if not p.exists():
+        return
+    data = json.loads(p.read_text())
+    name = data.get("name", "")
+    new_name = name
+    for old, new in sorted(KIND_RENAME.items(), key=lambda kv: -len(kv[0])):
+        prefix = f"{old}-"
+        for stem in (prefix, f"production/{prefix}"):
+            if stem in new_name:
+                new_name = new_name.replace(stem, stem.replace(prefix, f"{new}-"))
+                break
+    if new_name != name:
+        print(f"\nfrontend manifest: {name!r} -> {new_name!r}")
+        if apply:
+            data["name"] = new_name
+            tmp = p.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, indent=2) + "\n")
+            tmp.replace(p)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="actually mutate (default: dry-run)")
@@ -190,8 +269,10 @@ def main():
     repo = pathlib.Path(__file__).resolve().parents[1]
     walk(repo / "_weights", args.apply)
     walk(repo / "artifacts" / "manifolds", args.apply)
-    print("\noffset injection (identity/topk):")
+    print("\noffset injection (atomic/topk):")
     walk_offsets(repo / "_weights", args.apply)
+    migrate_figure_caches(repo, args.apply)
+    migrate_frontend_manifest(repo, args.apply)
 
     if not args.apply:
         print("\n[dry-run] no changes written. Pass --apply to execute.")

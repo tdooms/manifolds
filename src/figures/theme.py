@@ -12,14 +12,14 @@ import plotly.io as pio
 # Per-kind hues — full saturation for lines/bars; also the dark end of each kind's
 # sequential heatmap palette (paired with BG).
 COLORS = {
-    "dense":    "#C2514E",
-    "sparse":   "#7B5C8E",
-    "identity": "#5C7AA8",
-    "topk":     "#7A7A7A",
+    "quadratic": "#C2514E",
+    "composite": "#7B5C8E",
+    "atomic":    "#5C7AA8",
+    "topk":      "#7A7A7A",
 }
 
-INK = "#282828"                                                             # body text + axis chrome (varied via opacity)
-BG  = "#FAF7F4"                                                             # plot background + heatmap light end
+INK = "#282828"                                  # body text + axis chrome (varied via opacity)
+BG  = "#FAF7F4"                                  # plot background + heatmap light end
 
 # α-sweep grid for the hsweep checkpoints.
 HOYERS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)

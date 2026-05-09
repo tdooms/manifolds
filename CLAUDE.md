@@ -19,6 +19,8 @@
 
 8. **Use the existing infrastructure, always.** Before writing any orchestration — sweeps, training launches, evaluation runs — check the README ("Paper experiments") for the canonical recipe and use it verbatim. The pattern is **bash outer loop (per-layer activations) + Hydra `--multirun` inner (per-kind / per-α) + `project=bae`** so every run lands in wandb under the right project. NEVER write a parallel ad-hoc shell script that bypasses Hydra; if a knob you need isn't in `train.yaml`, add it to the yaml first. If the README's recipe drifts (renames, new params, new figures), **update the README in the same PR** — it is the durable source of truth, the place future-you and the user check first. Memory entries are conditional; the README and CLAUDE.md are always loaded.
 
+9. **"Let's chat" means *chat*, not implement.** When the user opens a discussion marker — "let's chat", "let's discuss", "let's think about this", "talk me through", "what do you think" — that is an explicit signal to engage in conversation about design / tradeoffs / direction *before* touching code. Do NOT start editing files, reverting recent changes, or proposing follow-up tasks. Respond with a short, substantive take (your read of the situation, the real tradeoffs, a concrete question back) and wait for the user to direct the next move. Reverting code "to clean up while we discuss" is still implementing — don't. The user has been burned by this exact pattern: opens a discussion, gets code edits in return.
+
 
 ## Scaling and Patching
 
@@ -108,6 +110,37 @@ def metrics():
 ```
 
 
+### Library Interop: Pass Native Objects, Don't Convert
+
+Modern `polars` (≥1.0) and `plotly` (≥5.20) accept torch tensors and polars
+DataFrames directly. **Convert at module boundaries (file I/O, scipy, sklearn,
+UMAP); within a pipeline, pass the native object.** Stop sprinkling `.tolist()`,
+`.numpy()`, `.cpu()` on every line — they're expensive and hide the shape of
+the dataflow.
+
+```python
+# BAD: tolist / numpy round-trip for nothing
+df = pl.DataFrame({"x": tensor1d.tolist(), "y": tensor2d.tolist()})
+px.scatter(df.to_pandas(), x="x", y="y")
+
+# GOOD: tensors → polars → plotly, all native
+df = pl.DataFrame({"x": tensor1d, "y": tensor2d})  # 1D → typed scalar; 2D → Array(dtype, shape)
+px.scatter(df, x="x", y="y")
+```
+
+Polars from torch:
+- `pl.DataFrame({"col": tensor1d})` → `Float32 / Int16 / …` scalar column.
+- `pl.DataFrame({"col": tensor2d})` → `Array(dtype, shape=(k,))` fixed-size column.
+- Override dtype: `pl.Series("ctx", int32_tensor, dtype=pl.Array(pl.UInt32, k))`.
+- `.cpu()` belongs at the polars-construction site only — not on every intermediate.
+
+Plotly from polars: `px.scatter(df, x="a", y="b")` works directly. Never
+`df.to_pandas()` just to plot.
+
+Torch → numpy: only at the edges (UMAP, scipy, sklearn). Within a torch
+pipeline, stay in torch.
+
+
 ### Use Libraries, Embrace Dependencies
 
 **Never never never write a helper for something `torch`, `polars`, or `huggingface` already solves.** They have battle-tested every edge case — re-implementing it is shooting yourself (and the user) in the foot.
@@ -147,6 +180,36 @@ def analyze(a: int | float | str | dict):
 ```
 
 
+### Never `isinstance`
+
+`isinstance` is the antipattern. If your function branches on `isinstance(x, A)` vs
+`isinstance(x, B)`, the function is doing two unrelated jobs glued by a type-tag —
+that's the dispatcher each class should own itself, not a switch in a free function.
+
+* **Polymorphic answer**: put the behaviour on the class. `x.do_thing()` — each subclass
+  knows what to do.
+* **Functional answer**: `functools.singledispatch` — registers per-type
+  implementations, no `if`-chain.
+* **Duck-typed answer**: probe the *capability* you actually need
+  (`if hasattr(...)` is also bad — see below; usually the cleaner reframe is to
+  pass the capability explicitly, e.g. an optional `down=` kwarg).
+
+If you find yourself reaching for `isinstance`, stop — you're either in the wrong
+file (the dispatch belongs on the type) or the design is wrong (you shouldn't be
+holding a union type at this point).
+
+```python
+# BAD: free function pretending to be a method
+def network(ae, mod):
+    if isinstance(ae, Composite): return tn_for_composite(ae, mod)
+    if isinstance(ae, Primitive): return tn_for_primitive(ae, mod)
+
+# GOOD: each class owns its TN representation
+class Composite: def network(self, mod): ...
+class Primitive: def network(self, mod): ...
+```
+
+
 ### Tuples for Immutable Data
 
 Use tuples for function parameters and module constants. Lists only when mutation is needed.
@@ -154,6 +217,29 @@ Use tuples for function parameters and module constants. Lists only when mutatio
 ```python
 def process(items: list[str] = []): ...       # BAD: mutable default
 def process(tags: tuple[str, ...] = ()): ...  # GOOD
+```
+
+
+### Nested for-loops are a strong smell
+
+Two for-loops over data-shaped axes is almost always one of:
+- **A tensor op spelled in Python.** Replace with `einsum` / broadcasting / `gather` / `scatter`.
+- **Two independent passes conflated.** Factor into named functions; compose them.
+- **A chunked vectorised op.** That's legitimate, but the inner loop should be tiny and the chunk should clearly be a memory-budget concession, not a design choice.
+
+If the outer loop iterates a stream and the inner loop iterates "a dimension", the inner one almost always wants to be a single tensor expression with the dimension as a batched axis. Reach for `einsum`/`unsqueeze`/`expand` first; only fall back to chunking when peak memory genuinely won't fit.
+
+```python
+# BAD: per-batch × per-composite, but the inner is a dim of the outer's tensor
+for acts in cache:
+    for cs in range(0, m, chunk):
+        proj = einsum(acts, vecs[cs:ce], ...)
+        ...
+
+# GOOD: single loop, the m dim is just a batch axis of the einsum
+for acts in cache:
+    proj = einsum(acts, vecs, "n d, m d k -> n m k")
+    ...
 ```
 
 
@@ -217,6 +303,24 @@ with torch.no_grad():
 torch.cuda.synchronize()
 embeddings = torch.stack(embeddings).to(dtype=torch.bfloat16)
 ```
+
+
+### `.cpu()` is part of the host-side call, not a separate line
+
+Don't stash `.cpu()`-ed copies on `self`, don't separate the conversion from the consumer. The `.cpu()` lives on the same line as the polars / plotly / `tolist()` call that actually needs host data — it's a single mental operation.
+
+```python
+# BAD: split into two operations, leaves a CPU mirror lying around
+self.x = x.cpu()
+self.y = y.cpu()
+...
+df = pl.DataFrame({"x": self.x, "y": self.y})
+
+# GOOD: one mental operation, one line at the host-side boundary
+df = pl.DataFrame({"x": x.cpu(), "y": y.cpu()})
+```
+
+If you find yourself writing `self.x = x.cpu()` (or `self.x = x.tolist()`, `self.x = x.numpy()`), the boundary is in the wrong place. Move the GPU tensor itself onto `self`; do the conversion at the point of consumption.
 
 
 ### No Implicit Data or Magic Keys
@@ -323,11 +427,41 @@ Use `.cuda()` or `.to(device)` freely. GPU capacity is not a constraint.
   quantity). `support` not `nnz` (nnz is how you compute it; support is
   what it is). Implementation labels leak through the API and force
   later renames when the technique changes.
+- **Functions: name the WHY, not the HOW.** `reservoir_pass` tells you
+  the implementation (streaming reservoir, one pass); `sample` tells you
+  what it does. `latent_table` (HOW: builds a polars table) → `describe`
+  (WHY: per-latent description). The HOW changes when you refactor; the
+  WHY is invariant. Functions named after their output format ("table",
+  "dict", "tensor", "json") almost always have the wrong name — name them
+  after the operation they perform.
 
 
 ### Prefer Methods over Loose Functions
 
 Functions belong in classes as methods unless they are simple pure utilities, dataset transforms, or module-level loaders.
+
+
+### Don't apply external weights to inputs — that's a forward pass, make it a method
+
+If you're reaching into a class instance to pull out `.weight` / `.bias` / parameters and applying them to an input tensor at the call site, you're re-implementing the class's forward pass on the outside. That's a code smell so strong it's almost always a real bug: the implementation drifts from the class definition the moment something inside changes (a normalisation, a bias, a parametrisation wrapper, a dtype). Make the operation a method on the class.
+
+```python
+# BAD: external code knows how the AE wires its weights
+down, left, right = ae.down.weight, ae.left.weight, ae.right.weight
+h_k = einsum(down[k], left, right, x, x, "n, n a, n b, b, a -> ")
+
+# GOOD: the AE owns its forward
+h = ae.encode(x)[k]                 # or ae.forms(ids), ae.bilinear(x), etc.
+```
+
+The exception: pulling out weights for **structural analysis that doesn't touch inputs** — eigendecomposition, SVD, gauge canonicalisation, similarity between two trained models. Those are properties of the parameters themselves, not of any forward pass, and they legitimately live outside the class.
+
+
+### One-line technique test
+
+A method/algorithm should be explainable in one sentence. "I sample tokens by distance from the cluster centre" is fine. "I project into the top-64 eigenspace, take absolute values, partially forward to the sampler with a hyperparameter floor, then ..." is not — that's not a technique, it's an accumulation of duct tape. If you can't say it in one breath, the design is wrong; either pick a cleaner formulation or accept that the work won't be reproducible.
+
+Either compute the quantity exactly, or approximate it **systematically** (a documented bound, a named estimator, a published method). Hyperparameter-tuned mid-tier heuristics — top-K with K picked by intuition, magic floors that "stop division-by-zero in pathological cases", weighted reservoirs whose weight function is itself a mix of three terms — produce results nobody else can reproduce and that drift silently when the inputs change.
 
 
 ### Dicts for Data, Classes for Behavior
@@ -472,6 +606,43 @@ Bug fixes are almost always small and subtle. Never rewrite architecture or swit
 ### Memory Issues Require Algorithmic Fixes
 
 `torch.cuda.empty_cache()` is a hack. Find root causes: gradient leaks, unnecessary intermediates, slices without `.clone()`.
+
+
+### Don't pass varying Python scalars into `@torch.compile(fullgraph=True)`
+
+Dynamo specializes on the **value** of Python int/float/bool args — every distinct value triggers a recompile and counts against `cache_size_limit`. With `fullgraph=True` the recompile-limit hit is fatal (`FailOnRecompileLimitHit`). If a scalar varies per call (warmup `scale`, step counters, schedule values), pass it as a 0-dim tensor and `.fill_()` in place; dynamo treats tensors as variable inputs.
+
+```python
+# WRONG — recompiles every call as the float value drifts
+@torch.compile(fullgraph=True)
+def loss_fn(self, x, scale: float): ...
+for step in range(N):
+    scale = min(1.0, step / warmup)
+    loss = ae.loss_fn(x, scale)
+
+# RIGHT — one compiled graph, scale is a runtime input
+@torch.compile(fullgraph=True)
+def loss_fn(self, x, scale: torch.Tensor): ...
+scale = torch.zeros((), device=device)
+for step in range(N):
+    scale.fill_(min(1.0, step / warmup))
+    loss = ae.loss_fn(x, scale)
+```
+
+If a scalar is genuinely constant across the run (e.g. `scale=0.0` in eval), passing a float is fine — only one specialization. The test for whether to use a tensor: *does the value change between calls inside the loop?*
+
+
+### Memory leak triage — start with autograd, not the allocator
+
+When CPU or GPU RSS grows over a long-running script, **always check first**:
+
+1. Is every frozen module's `requires_grad_(False)` set? `with torch.no_grad():` is not enough — parameters that still carry `requires_grad=True` mean every forward through them builds an autograd graph that can be retained by hooks, captured intermediates, or accumulating tensors.
+2. Are forward hooks (`register_forward_hook`) capturing tensors with `grad_fn` set? If `inputs[0]` came from a graph-tracked param, retaining it retains the whole graph back to the embedding.
+3. Are tensors returned from a generator's `with torch.no_grad():` block being used in a `+=` accumulator outside? `mu_sum += tensor` builds a graph if `tensor.grad_fn is not None`.
+
+**Do not** spelunk into `malloc_trim`, `gc.collect()`, glibc arena tuning, or `buffer_size`/`flush_size` knobs *before* ruling out the above. About 70% of memory bugs in this repo have been "forgot to disable grad on a frozen LLM"; the rest are usually a clear architectural issue (e.g. accumulating a list of full-batch tensors). Allocator nonsense is essentially never it.
+
+Napkin math first: if your accounting of params + activations + buffers comes out to N GB and the process is using 5×N GB, the extra 4N is autograd graph or a hidden accumulator — not glibc fragmentation.
 
 
 ### Think Critically About Metrics

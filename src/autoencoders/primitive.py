@@ -4,18 +4,21 @@ d_latent × d_latent Gram never materialises.
 """
 from itertools import combinations_with_replacement
 
+import quimb.tensor
 import torch
-from quimb.tensor import Tensor
 from torch import nn
 
-from autoencoders.base import Autoencoder, auto_tiles, format_hoyer
+from autoencoders.base import Autoencoder
 
 
-class Primitive(Autoencoder, kind="identity"):
+class Primitive(Autoencoder, kind="atomic"):
+    """Atomic bilinear AE — the bilinear product ``f = (Lx) ⊙ (Rx)`` *is* the latent;
+    no ``D`` projection. Reconstruction ``recon = Σ_j f_j (l_j ⊗ r_j)`` evaluated
+    tile-by-tile so the ``d_latent × d_latent`` Gram never materialises."""
+
     def __init__(self, config) -> None:
         super().__init__(config)
-        self.tiles = config.tiles or auto_tiles(config.d_latent)
-        self.inds = list(combinations_with_replacement(range(self.tiles), 2))
+        self.tile_pairs = list(combinations_with_replacement(range(config.tiles), 2))
 
         self.left = nn.Linear(config.d_model, config.d_latent, bias=False)
         self.right = nn.Linear(config.d_model, config.d_latent, bias=False)
@@ -24,45 +27,34 @@ class Primitive(Autoencoder, kind="identity"):
         torch.nn.init.orthogonal_(self.left.weight.data)
         torch.nn.init.orthogonal_(self.right.weight.data)
 
-    @staticmethod
-    def format_name(config) -> str:
-        """Canonical save-folder name. Factor notation: d_latent / d_model is the
-        expansion factor (Primitive has no separate hidden — the bilinear product IS the
-        latent)."""
-        exp = config.d_latent // config.d_model
-        parts = [config.kind, f"l{config.layer:02d}", f"x{exp}",
-                 format_hoyer(config.hoyer), *config.tags]
-        return "-".join(parts)
-
-    @property
-    def name(self) -> str:
-        return self.format_name(self.config)
-
     def encode(self, x):
         return self.left(x) * self.right(x)
 
     def reconstruction(self, latent, x):
         """``(recon_sq, cross, target)`` for ``‖recon - xxᵀ‖² / ‖xxᵀ‖²``. Self-dual ⇒
         ``cross = ⟨recon, xxᵀ⟩ = ‖h‖²``. ``recon_sq = hᵀKh`` evaluated tile-by-tile."""
-        g = latent.view(*latent.shape[:-1], self.tiles, -1)
-        left = self.left.weight.view(self.tiles, -1, self.config.d_model)
-        right = self.right.weight.view(self.tiles, -1, self.config.d_model)
+        tiles = self.config.tiles
+        g = latent.view(*latent.shape[:-1], tiles, -1)
+        left = self.left.weight.view(tiles, -1, self.config.d_model)
+        right = self.right.weight.view(tiles, -1, self.config.d_model)
 
         sub = lambda i: (g[..., i, :], left[i], right[i])
-        pattern = "...h, hl, hr, ...k, kl, kr -> ..."
-
-        recon_sq = sum(((i != j) + 1) * torch.einsum(pattern, *sub(i), *sub(j)) for i, j in self.inds)
+        pattern = "...h, hl, hr, ...k, kl, kr -> ..."                       # off-diagonal pairs count twice
+        recon_sq = sum((1 if i == j else 2) * torch.einsum(pattern, *sub(i), *sub(j))
+                       for i, j in self.tile_pairs)
         cross = latent.square().sum(-1)
         target = x.square().sum(-1).square()                                # ‖xxᵀ‖² = ‖x‖⁴
         return recon_sq, cross, target
 
     def network(self, mod: str):
-        """B_k = (l_k r_kᵀ + r_k l_kᵀ)/2 as a TN. Latent axis kept open as a hyperedge
-        across both polarised legs."""
+        """Polarised TN: ``B_k = ¼ Σ_s s · u_s,k u_s,k^T`` with ``u_s = (L+R, L-R)``.
+        Same structure as :meth:`Composite.network` but the latent axis ``h:{mod}``
+        IS the inner axis of u (no ``D`` projection)."""
         u = torch.stack([self.left.weight + self.right.weight,
                          self.left.weight - self.right.weight], dim=0)
-        return (
-            Tensor(u, inds=[f"s:{mod}", f"h:{mod}", "i:0"], tags=["U"])
-            & Tensor(u, inds=[f"s:{mod}", f"h:{mod}", "i:1"], tags=["U"])
-            & Tensor(torch.tensor([1, -1], **self._like()) / 4.0, inds=[f"s:{mod}"], tags=["S"])
-        )
+        sign = u.new_tensor([1, -1]) / 4.0
+        TN = quimb.tensor.Tensor
+        return (TN(u, inds=[f"s:{mod}", f"h:{mod}", "i:0"], tags=["U"])
+                & TN(u, inds=[f"s:{mod}", f"h:{mod}", "i:1"], tags=["U"])
+                & TN(sign, inds=[f"s:{mod}"], tags=["S"]))
+

@@ -1,282 +1,222 @@
-"""3D bilinear-form scatter via top-K eigenrepresentation, streamed once.
+"""Per-latent manifold dump — what the dashboard renders.
 
-Spec
-----
-Each composite's bilinear form ``B_k`` is a sum of ``nnz_per[k]`` symmetrised
-rank-2 outer products. Storing the top-K eigvec/val pair (K=64) is *exact*
-(rank(B_k) ≤ 2·nnz_per[k] < K at our sparsity), not an approximation.
+For each latent ``k``:
 
-Caller contract — composites passed in are **alive**:
-    * ``l_top`` has at least one nonzero entry per row (rank ≥ 1)
-    * ``u_top[:, :, :3]`` is non-degenerate (mean(‖proj[:3]‖) > 0)
+* **3D scatter** — top-3 eigvecs of ``B_k`` define the axes; tokens project onto them.
+* **Spectrum** — full ``λ`` per latent.
+* **Reservoir** — A-ES weighted by ``‖proj3‖²``, kept per-latent.
+* **Density** — Hoyer of streamed signed activations ``h_k = xᵀ B_k x``.
+* **Similarity** — softened Frobenius cosine via :func:`analysis.similarity.self_similarity`.
 
-Under that contract, no stats are zero anywhere in the pipeline, so the only
-defensive code is a ``clamp_min`` at points where the spec allows the value
-to be exactly zero numerically (e.g. ``i_max == i_min`` over a 8K reservoir
-sample is mathematically possible if all sampled tokens collide on intensity).
+The data has two natural shapes — per-latent and per-token — and the pipeline is
+exactly the four operations on those:
 
-For each token ``x`` and composite ``k``:
-    proj_k         = U_topk^T x                                    (K-dim)
-    h_k            = Σ_a Λ_k[a] · proj_k[a]²                       (signed)
-    intensity_k    = Σ_a |Λ_k[a]| · proj_k[a]²                     (PSD, no cancel)
-    feats_k        = proj_k[:3]                                    (top-3 dirs)
-
-The constructor runs two passes over the cache: pass 1 collects per-composite
-stats (h_min/max for histogram bins, ‖feats‖ mean for the A-ES weight, Hoyer
-numerator/denominator); pass 2 maintains a GPU-resident weighted reservoir of
-size k per composite (Efraimidis–Spirakis A-ES) and bins h.
-
-Neighbours are computed in the top-K basis via
-    ⟨B_i, B_j⟩_F = Σ_a Σ_b Λ_i[a] Λ_j[b] (u_i[a]ᵀ u_j[b])²
-which costs O(m² · K²) — fast enough to bake into the constructor.
+* :func:`sample` — one streaming pass; returns ``(samples, latents)`` DataFrames.
+* :func:`describe` — extends ``latents`` with per-latent stats (histogram, neighbours, …).
+* :func:`pack` — quantises ``samples`` and adds context windows for the scatter.
+* :func:`write_dump` — file I/O at the boundary.
 """
-import itertools
 import json
 import pathlib
-from collections.abc import Callable
+from itertools import islice
 
 import polars as pl
 import torch
 from einops import einsum
+from polars import DataFrame
+from torch import Tensor
 from tqdm import tqdm
 
-from autoencoders.paths import composite_feather, composite_json
+from analysis.similarity import neighbours
+
+EPSILON = 1e-12
 
 
 @torch.no_grad()
-def topk_eigh(forms: torch.Tensor, K: int, chunk: int = 256):
-    """Top-K |eigvec/val| pairs from a stacked symmetric forms tensor ``(m, d, d)``,
-    computed chunk-by-chunk so the eigh never sees more than ``chunk`` matrices at once.
+def sample(ae, cache, ids: Tensor, *,
+           steps: int, n_samples: int = 8192, chunk: int = 128,
+           ) -> tuple[DataFrame, DataFrame]:
+    """One streaming pass over ``cache``. A-ES weighted reservoir keeps ``n_samples``
+    tokens per latent, biased by ``‖proj3‖²`` in each latent's top-3 eigenspace; Hoyer
+    density accumulates over the same stream.
+
+    Returns:
+      samples — ``(n_samples · m)`` rows × ``[latent_id, x, y, z, h, seq_idx, pos]``,
+                raw float xyz / h plus token provenance, sample-major.
+      latents — ``m`` rows × ``[latent_id, eigvals, density]``, seed for :func:`describe`.
     """
-    return _topk_eigh_chunked(lambda s, e: forms[s:e], forms.shape[0], K, chunk,
-                              device=forms.device)
+    device = next(ae.parameters()).device
+    m = len(ids)
+
+    # Spectrum + top-3 eigvecs by |λ|, batched eigh in chunks (memory budget).
+    eigvals, top3 = [], []
+    for i in range(0, m, chunk):
+        evals, evecs = torch.linalg.eigh(ae.forms(ids[i:i + chunk]))
+        top3_indices = evals.abs().topk(3, dim=-1).indices
+        eigvals.append(evals)
+        top3.append(evecs.take_along_dim(top3_indices[:, None, :], dim=2))
+    eigvals = torch.cat(eigvals)
+    top3 = torch.cat(top3)
+
+    # Reservoir buffer: (n_samples, m, 6) packing [key, x, y, z, h, global_idx] per slot.
+    # Topk along channel 0 selects winners per latent in one shot.
+    # global_idx as float32 is exact for caches < 2^24 ≈ 16M tokens (typical: ~8M).
+    buf = torch.zeros(n_samples, m, 6, device=device)
+    buf[..., 0] = float("-inf")
+    h_abs_sum = torch.zeros(m, device=device)               # streaming Σ|h_k|
+    h_sq_sum = torch.zeros(m, device=device)                # streaming Σh_k²
+    n_tokens = 0
+    all_seq, all_pos = [], []
+
+    for acts, s_idx, p_idx in tqdm(islice(cache, steps), total=steps, desc="manifold"):
+        x = acts.to(device, non_blocking=True).float()
+        n = x.shape[0]
+        all_seq.append(s_idx)
+        all_pos.append(p_idx)
+        proj = einsum(x, top3, "n d, m d k -> n m k")
+        h = ae.encode(x)[:, ids]
+        h_abs_sum += h.abs().sum(0)
+        h_sq_sum += h.square().sum(0)
+
+        # A-ES weighted reservoir step: key = log(rand) / weight.
+        new_keys = torch.rand(n, m, device=device).log() / proj.square().sum(-1).clamp_min(EPSILON)
+        global_idx = (
+            (torch.arange(n, device=device, dtype=torch.float32) + n_tokens)
+            [:, None, None].expand(-1, m, -1)
+        )
+        candidate = torch.cat([new_keys[..., None], proj, h[..., None], global_idx], dim=-1)
+        merged = torch.cat([buf, candidate], dim=0)
+        winner_idx = merged[..., 0].topk(n_samples, dim=0).indices
+        buf = merged.take_along_dim(winner_idx[..., None], dim=0)
+        n_tokens += n
+
+    assert n_tokens < 2**24, f"float32 global_idx range exceeded: {n_tokens} ≥ 2^24"
+    kept = buf[..., 5].long()
+    seq_idx = torch.cat(all_seq).to(device)[kept].int()
+    pos = torch.cat(all_pos).to(device)[kept].int()
+    points = buf[..., 1:4]                                  # (n_samples, m, 3)
+    bilinear = buf[..., 4]                                  # (n_samples, m)
+    density = ((h_abs_sum / h_sq_sum.sqrt().clamp_min(EPSILON) - 1) / (n_tokens**0.5 - 1)).clamp(0, 1)
+
+    ids_int32 = ids.cpu().to(torch.int32)
+    samples = pl.DataFrame({
+        "latent_id": ids_int32.repeat(n_samples),
+        "x":         points[..., 0].flatten().cpu(),
+        "y":         points[..., 1].flatten().cpu(),
+        "z":         points[..., 2].flatten().cpu(),
+        "h":         bilinear.flatten().cpu(),
+        "seq_idx":   seq_idx.flatten().cpu(),
+        "pos":       pos.flatten().cpu(),
+    })
+    latents = pl.DataFrame({
+        "latent_id": ids_int32,
+        "eigvals":   eigvals.cpu(),
+        "density":   density.cpu(),
+    })
+    return samples, latents
 
 
-@torch.no_grad()
-def topk_eigh_chunked(forms_fn: Callable, m: int, K: int, chunk: int = 256, *,
-                      device: torch.device):
-    """Same as :func:`topk_eigh`, but the forms tensor is materialised on demand: ``forms_fn(s, e)``
-    yields the chunk ``forms[s:e]``. Used when the full ``(m, d, d)`` would not fit on the device.
-    """
-    return _topk_eigh_chunked(forms_fn, m, K, chunk, device=device)
+def _unpack(samples: DataFrame) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """Recover the ``(n_samples, m, …)`` tensors from the long-format ``samples``
+    table. Sample-major: row ``i`` is ``(sample i // m, latent i % m)``."""
+    m = samples["latent_id"].n_unique()
+    n_samples = samples.height // m
+    points = samples.select("x", "y", "z").to_torch().reshape(n_samples, m, 3)
+    bilinear = samples["h"].to_torch().reshape(n_samples, m)
+    seq_idx = samples["seq_idx"].to_torch().reshape(n_samples, m)
+    pos = samples["pos"].to_torch().reshape(n_samples, m)
+    return points, bilinear, seq_idx, pos
 
 
-def _topk_eigh_chunked(forms_fn: Callable, m: int, K: int, chunk: int, *, device):
-    d = forms_fn(0, 1).shape[1]                                             # one-element probe for d
-    eigvals = torch.zeros(m, d, device=device)
-    u_top = torch.zeros(m, d, K, device=device)
-    l_top = torch.zeros(m, K, device=device)
-    for s in range(0, m, chunk):
-        e = min(s + chunk, m)
-        forms = forms_fn(s, e)
-        ev, eigvecs = torch.linalg.eigh(forms)
-        eigvals[s:e] = ev.float()
-        idx = ev.abs().topk(K, dim=-1).indices
-        u_top[s:e] = eigvecs.take_along_dim(idx.unsqueeze(1), dim=2).float()
-        l_top[s:e] = ev.gather(-1, idx).float()
-        del forms, ev, eigvecs
-    return eigvals, u_top, l_top
+def _scale(points: Tensor, bilinear: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    """``(centers, xyz_scale, h_scale)`` — per-latent normalisation. Shared between
+    :func:`describe` (origin) and :func:`pack` (int16 / int8 quantisation)."""
+    centers = points.mean(0)
+    xyz_scale = (points - centers).norm(dim=-1).amax(0).clamp_min(EPSILON)
+    h_scale = bilinear.abs().amax(0).clamp_min(EPSILON)
+    return centers, xyz_scale, h_scale
 
 
-class Manifold:
-    """Online weighted reservoir per composite over a token-flat cache stream.
+def describe(samples: DataFrame, latents: DataFrame, similarity: Tensor,
+             *, hist_bins: int = 64) -> DataFrame:
+    """Extend ``latents`` with eff_rank, importance, h_scale, origin, histogram, neighbours.
+    Together with the seed columns (eigvals, density) this is the full per-latent table."""
+    points, bilinear, _, _ = _unpack(samples)
+    centers, xyz_scale, h_scale = _scale(points, bilinear)
+    abs_eigenvalues = latents["eigvals"].to_torch().abs()
+    frobenius_sq = abs_eigenvalues.square().sum(-1)                             # ‖B_k‖²_F = Σ λ²
+    eff_rank = abs_eigenvalues.sum(-1).square() / frobenius_sq.clamp_min(EPSILON)
+    importance = frobenius_sq / frobenius_sq.sum()
+    origin = -centers / xyz_scale[:, None]
 
-    Public outputs (all on CPU after construction unless noted):
-        eigvals     (m, d)            full spectrum per composite
-        feats       (m, k, 3)         sampled-token top-3 projections
-        h           (m, k)            sampled-token signed bilinear value xᵀBx
-        seq_idx     (m, k)            provenance for context lookup
-        pos         (m, k)            provenance for context lookup
-        hist_counts (m, hist_bins)    histogram of signed h across the full stream
-        hist_edges  (m, hist_bins+1)  per-composite
-        h_abs_sum   (m,)              Σ |h| per composite — exact Hoyer numerator
-        h_sq_sum    (m,)              Σ h² per composite — exact Hoyer denominator²
-        n_tokens    int
-        nbr_idx     (m, neighbours_top)   neighbour ids per composite, descending cosine
-        nbr_cos     (m, neighbours_top)   cosines
-    """
+    # Vectorised histogram via uniform-bin math (torch.histc has no batched form).
+    h_min, h_max = bilinear.amin(0), bilinear.amax(0)
+    span = (h_max - h_min).clamp_min(EPSILON)
+    bin_idx = ((bilinear - h_min) / span * hist_bins).long().clamp(0, hist_bins - 1)
+    _, m = bin_idx.shape
+    counts = torch.zeros(m, hist_bins, dtype=torch.int32, device=bin_idx.device)
+    counts.scatter_add_(1, bin_idx.T, torch.ones_like(bin_idx.T, dtype=torch.int32))
+    edges = h_min[:, None] + torch.linspace(0, 1, hist_bins + 1, device=bin_idx.device)[None] * span[:, None]
 
-    def __init__(self, autoencoder, cache, u_top, l_top, eigvals,
-                 *, k=8000, chunk=256, steps=64, neighbours_top=20, hist_bins=64):
-        device = next(autoencoder.parameters()).device
-        u_top = u_top.to(device).float()
-        l_top = l_top.to(device).float()
-        m, _d, _k = u_top.shape
+    nbr_idx, nbr_sim = neighbours(similarity)
+    ids_tensor = latents["latent_id"].to_torch()
+    return latents.with_columns(
+        pl.Series("eff_rank",      eff_rank.cpu()),
+        pl.Series("importance",    importance.cpu()),
+        pl.Series("h_scale",       h_scale.cpu()),
+        pl.Series("origin",        origin.cpu()),
+        pl.Series("hist_counts",   counts.cpu()),
+        pl.Series("hist_edges",    edges.cpu()),
+        pl.Series("neighbour_ids", ids_tensor[nbr_idx.cpu()]),
+        pl.Series("neighbour_sim", nbr_sim.cpu()),
+    )
 
-        h_min = torch.full((m,), float("inf"), device=device)
-        h_max = torch.full((m,), float("-inf"), device=device)
-        h_sq_sum = torch.zeros(m, device=device)
-        h_abs_sum = torch.zeros(m, device=device)
-        intensity_sum = torch.zeros(m, device=device)                              # for A-ES weight floor
-        n_tokens = 0
-        for acts, _, _ in tqdm(itertools.islice(cache, steps), total=steps, desc="stats"):
-            x = acts.to(device, non_blocking=True).float()
-            n_tokens += x.shape[0]
-            for cs in range(0, m, chunk):
-                ce = min(cs + chunk, m)
-                proj = einsum(x, u_top[cs:ce], "n a, m a k -> n m k")
-                lam = l_top[cs:ce]
-                h = einsum(proj, lam, proj, "n m k, m k, n m k -> n m")
-                intensity = einsum(proj, lam.abs(), proj, "n m k, m k, n m k -> n m")
-                h_min[cs:ce] = torch.minimum(h_min[cs:ce], h.amin(0))
-                h_max[cs:ce] = torch.maximum(h_max[cs:ce], h.amax(0))
-                h_sq_sum[cs:ce] += h.square().sum(0)
-                h_abs_sum[cs:ce] += h.abs().sum(0)
-                intensity_sum[cs:ce] += intensity.sum(0)
-        mean_intensity = (intensity_sum / n_tokens).clamp_min(1e-8)
 
-        edges = torch.linspace(0, 1, hist_bins + 1, device=device).unsqueeze(0)
-        edges = h_min.unsqueeze(1) + edges * (h_max - h_min).unsqueeze(1)
-        bin_step = ((h_max - h_min) / hist_bins).clamp_min(1e-12)
+def pack(samples: DataFrame, sequences: Tensor, *, hover_context: int = 4) -> DataFrame:
+    """Per-token rows the dashboard's 3D scatter loads from ``latent_*.feather``: xyz
+    quantised to int16 (centred and unit-normalised per latent), h to int8 (h_scale-
+    normalised), plus a ±``hover_context`` token window for hover display."""
+    points, bilinear, seq_idx, pos = _unpack(samples)
+    centers, xyz_scale, h_scale = _scale(points, bilinear)
+    n_samples, m, _ = points.shape
+    seq_len = sequences.shape[1]
+    device = points.device
+    sequences = sequences.to(device)
+    offsets = torch.arange(-hover_context, hover_context + 1, device=device)
+    stride = 2 * hover_context + 1
 
-        kept_keys = torch.full((m, k), float("-inf"), device=device)
-        kept_feats = torch.zeros((m, k, 3), device=device)
-        kept_h = torch.zeros((m, k), device=device)
-        kept_seq = torch.zeros((m, k), dtype=torch.int32, device=device)
-        kept_pos = torch.zeros((m, k), dtype=torch.int32, device=device)
-        h_counts = torch.zeros(m, hist_bins, device=device, dtype=torch.int64)
+    xyz_q = (((points - centers) / xyz_scale[:, None]) * 32767).round().to(torch.int16)
+    h_q = (bilinear / h_scale * 127).round().to(torch.int8)
+    ctx_pos = (pos.long()[..., None] + offsets).clamp(0, seq_len - 1)
+    ctx_seq = seq_idx.long()[..., None].expand(n_samples, m, stride)
+    ctx_ids = sequences[ctx_seq, ctx_pos]
 
-        for acts, s_idx, p_idx in tqdm(itertools.islice(cache, steps), total=steps, desc="reservoir"):
-            x = acts.to(device, non_blocking=True).float()
-            s_idx = s_idx.to(device, non_blocking=True).int()
-            p_idx = p_idx.to(device, non_blocking=True).int()
-            n = x.shape[0]
-            for cs in range(0, m, chunk):
-                ce = min(cs + chunk, m)
-                proj = einsum(x, u_top[cs:ce], "n a, m a k -> n m k")               # (n, c, K)
-                lam = l_top[cs:ce]
-                h = einsum(proj, lam, proj, "n m k, m k, n m k -> n m")            # signed xᵀBx
-                intensity = einsum(proj, lam.abs(), proj, "n m k, m k, n m k -> n m")  # xᵀ|B|x ≥ 0
-                feats = proj[:, :, :3]                                              # top-3 by |λ|
+    return pl.DataFrame({
+        "latent_id": samples["latent_id"],
+        "x":         xyz_q[..., 0].flatten().cpu(),
+        "y":         xyz_q[..., 1].flatten().cpu(),
+        "z":         xyz_q[..., 2].flatten().cpu(),
+        "h":         h_q.flatten().cpu(),
+    }).with_columns(
+        pl.Series("context", ctx_ids.flatten(0, 1).cpu(), dtype=pl.Array(pl.UInt32, stride)),
+    )
 
-                bin_idx = ((h - h_min[cs:ce]) / bin_step[cs:ce]).long().clamp(0, hist_bins - 1).T.contiguous()
-                h_counts[cs:ce].scatter_add_(
-                    1, bin_idx, torch.ones_like(bin_idx, dtype=torch.int64))
 
-                # A-ES weight: intensity² with a mean floor. Biases sampling
-                # toward tokens that activate the form's eigenstructure (any
-                # direction), regardless of sign-cancellation in `h`.
-                weight = (intensity + mean_intensity[cs:ce]).square()
-                new_keys = torch.rand(n, ce - cs, device=device).log() / weight     # (n, c)
-
-                cand_keys = torch.cat([kept_keys[cs:ce].T, new_keys], dim=0)        # (k+n, c)
-                top_keys, top_idx = cand_keys.topk(k, dim=0)
-                cand_feats = torch.cat(
-                    [kept_feats[cs:ce].permute(1, 0, 2), feats], dim=0)
-                cand_h = torch.cat([kept_h[cs:ce].T, h], dim=0)
-                ns = s_idx[:, None].expand(n, ce - cs)
-                np_ = p_idx[:, None].expand(n, ce - cs)
-                cand_seq = torch.cat([kept_seq[cs:ce].T, ns], dim=0)
-                cand_pos = torch.cat([kept_pos[cs:ce].T, np_], dim=0)
-
-                kept_keys[cs:ce] = top_keys.T
-                kept_feats[cs:ce] = cand_feats.gather(
-                    0, top_idx.unsqueeze(-1).expand(k, ce - cs, 3)).permute(1, 0, 2)
-                kept_h[cs:ce] = cand_h.gather(0, top_idx).T
-                kept_seq[cs:ce] = cand_seq.gather(0, top_idx).T
-                kept_pos[cs:ce] = cand_pos.gather(0, top_idx).T
-
-        # Neighbours via rank-truncated Grassmann cosine — ‖U_iᵀU_j‖²_F over only
-        # the nonzero-eigval directions, normalised by √(rank_i · rank_j). Pure
-        # subspace overlap, eigvalue magnitudes don't enter; truncating to actual
-        # rank stops noise eigvecs (top-K is overprovisioned) from diluting the
-        # signal across pairs.
-        mask = (l_top.abs() > 1e-6).float()
-        ranks = mask.sum(dim=-1).clamp_min(1)
-        sim = torch.empty(m, m, device=device)
-        for i in range(0, m, chunk):
-            ie = min(i + chunk, m)
-            for j in range(i, m, chunk):
-                je = min(j + chunk, m)
-                overlap = einsum(u_top[i:ie], u_top[j:je], "i d a, j d b -> i j a b")
-                block = einsum(mask[i:ie], overlap.square(), mask[j:je],
-                               "i a, i j a b, j b -> i j")
-                sim[i:ie, j:je] = block
-                if i != j:
-                    sim[j:je, i:ie] = block.T
-                del overlap, block
-        sim /= (ranks[:, None] * ranks[None, :]).sqrt()
-        # Top by |similarity| — subspace overlap is symmetric in sign and
-        # anti-aligned features are still informative neighbours. Mask self
-        # in the abs view so it never wins the topk.
-        abs_sim = sim.abs()
-        abs_sim.fill_diagonal_(-1.0)
-        nbr_idx = abs_sim.topk(neighbours_top, dim=-1).indices
-        nbr_cos = sim.gather(1, nbr_idx)
-        del sim, abs_sim, mask, ranks
-
-        self.eigvals = eigvals.cpu()
-        self.feats = kept_feats.cpu()
-        self.h = kept_h.cpu()
-        self.seq_idx = kept_seq.cpu()
-        self.pos = kept_pos.cpu()
-        self.hist_counts = h_counts.cpu()
-        self.hist_edges = edges.cpu()
-        self.h_abs_sum = h_abs_sum.cpu()
-        self.h_sq_sum = h_sq_sum.cpu()
-        self.n_tokens = n_tokens
-        self.nbr_idx = nbr_idx.cpu()
-        self.nbr_cos = nbr_cos.cpu()
-
-    def dump(self, directory, sequences, composite_ids, *, hover_context=4):
-        """Per composite, write feather + JSON. Returns the set of token ids that
-        appear in any sampled context window — caller writes them into vocab.json.
-        """
-        directory = pathlib.Path(directory)
-        directory.mkdir(parents=True, exist_ok=True)
-        seq_len = sequences.shape[1]
-        stride = 2 * hover_context + 1
-        offsets = torch.arange(-hover_context, hover_context + 1)
-
-        active_ids: set[int] = set()
-        for idx, composite_id in enumerate(tqdm(composite_ids, desc="dump")):
-            feats = self.feats[idx]
-            h = self.h[idx]
-            seq_idx = self.seq_idx[idx].long()
-            pos = self.pos[idx].long()
-
-            center = feats.mean(0)
-            centered = feats - center
-            radius = max(centered.norm(dim=-1).amax().item(), 1e-12)
-            origin = (-center / radius).tolist()
-            xyz_q = (centered / radius * 32767).round().short()
-
-            # Signed quantization: int8 in [-127, 127], normalized by max|h|.
-            # Frontend reads `h_q / 127 * h_scale` for the actual signed value,
-            # or just `h_q / 127` ∈ [-1, 1] for a diverging colormap.
-            h_scale = max(h.abs().amax().item(), 1e-12)
-            h_q = (h / h_scale * 127).round().to(torch.int8)
-
-            ctx_pos = (pos[:, None] + offsets[None, :]).clamp(0, seq_len - 1)
-            ctx_seq = seq_idx[:, None].expand(-1, stride)
-            ctx_ids = sequences[ctx_seq, ctx_pos]
-            active_ids.update(ctx_ids.flatten().tolist())
-
-            pl.DataFrame({
-                "x": xyz_q[:, 0],
-                "y": xyz_q[:, 1],
-                "z": xyz_q[:, 2],
-                "h": h_q,
-                "context": pl.Series("context", ctx_ids.int().tolist(),
-                                     dtype=pl.Array(pl.UInt32, stride)),
-            }).write_ipc(composite_feather(directory, composite_id),
-                          compat_level=pl.CompatLevel.oldest())
-
-            composite_json(directory, composite_id).write_text(json.dumps({
-                "composite_id": int(composite_id),
-                "eigvals": self.eigvals[idx].tolist(),                  # full spectrum, eigh-ascending
-                "histogram": {
-                    "counts": self.hist_counts[idx].tolist(),
-                    "edges": self.hist_edges[idx].tolist(),
-                },
-                "origin": origin,
-                "h_scale": float(h_scale),
-                # Subspace-cosine neighbours, descending by |sim|. K = len(list); not encoded
-                # in the field name so K can change without the contract lying.
-                "neighbours": [
-                    [int(composite_ids[j]), float(c)]
-                    for j, c in zip(self.nbr_idx[idx].tolist(), self.nbr_cos[idx].tolist())
-                ],
-            }, indent=2))
-
-        return active_ids
+def write_dump(directory: pathlib.Path, latents: DataFrame, packed: DataFrame) -> set[int]:
+    """Write per-latent feathers + per-latent JSONs. Returns the set of token ids
+    referenced by any context window — caller writes the vocab."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for (k,), group in packed.partition_by("latent_id", as_dict=True, maintain_order=True).items():
+        group.drop("latent_id").write_ipc(directory / f"latent_{k:05d}.feather",
+                                          compat_level=pl.CompatLevel.oldest())
+    for row in latents.iter_rows(named=True):
+        k = row["latent_id"]
+        (directory / f"latent_{k:05d}.json").write_text(json.dumps({
+            "latent_id":  k,
+            "eigvals":    row["eigvals"],
+            "h_scale":    row["h_scale"],
+            "histogram":  {"counts": row["hist_counts"], "edges": row["hist_edges"]},
+            "origin":     row["origin"],
+            "neighbours": list(zip(row["neighbour_ids"], row["neighbour_sim"], strict=True)),
+        }, indent=2))
+    return set(packed["context"].explode().unique().to_list())

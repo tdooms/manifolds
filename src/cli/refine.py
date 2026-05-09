@@ -1,17 +1,15 @@
 """Iterative code-taste refinement via independent Claude agents.
 
 Each cycle on a target file:
-  1. Rater (fresh `claude -p` session, read-only) scores 1-10 + JSON cuts.
-  2. Fixer (fresh `claude -p` session, Read+Edit) applies the cuts.
-  3. Tests run (`uv run pytest -q`); on failure the file is reverted.
-  4. Verifier is the next round's rater — naturally independent of both
-     the prior rater (different session) and the fixer.
+  1. Rater (fresh ``claude -p`` session, read-only) scores 1-10 + JSON cuts.
+  2. Fixer (fresh ``claude -p`` session, Read+Edit) applies the cuts.
+  3. Tests run; on failure the file is reverted.
+  4. The next round's rater is independent of both prior agents.
 
-Stops when score >= TARGET, no cuts proposed, fixer produced no diff, or
-MAX_CYCLES exhausted. Per-cycle log written to artifacts/review/<file>.json.
+Stops on score >= TARGET, no cuts, fixer no-op, or MAX_CYCLES exhausted. Per-cycle
+log written to ``artifacts/review/<file>.json``.
 
-Usage:
-    uv run python scripts/refine_taste.py <file>...
+    uv run refine <file>...
 """
 import json
 import os
@@ -24,10 +22,8 @@ from pathlib import Path
 from loguru import logger
 
 CLAUDE = os.environ["CLAUDE_CODE_EXECPATH"]
-REPO = Path(__file__).resolve().parents[2]                                   # src/cli/refine.py → repo root
-TARGET_SCORE = 9
-MAX_CYCLES = 6
-MODEL = "sonnet"
+REPO = Path(__file__).resolve().parents[2]
+TARGET, MAX_CYCLES, MODEL = 9, 6, "sonnet"
 OUT_DIR = REPO / "artifacts" / "review"
 
 CONVENTIONS = """\
@@ -68,80 +64,46 @@ Cuts:
 When done, output a single line: DONE"""
 
 
-def claude(prompt: str, tools: tuple[str, ...]) -> str:
+def claude(prompt: str, tools: tuple[str, ...]) -> dict:
+    """Block on a ``claude -p`` call with the given tool allowlist; return the parsed
+    JSON the LLM emitted (extracted from any conversational wrap via ``{...}`` regex)."""
     out = subprocess.run(
-        [CLAUDE, "-p", prompt,
-         "--output-format", "json",
-         "--model", MODEL,
-         "--permission-mode", "bypassPermissions",
-         "--add-dir", str(REPO),
+        [CLAUDE, "-p", prompt, "--output-format", "json", "--model", MODEL,
+         "--permission-mode", "bypassPermissions", "--add-dir", str(REPO),
          "--allowed-tools", ",".join(tools)],
         capture_output=True, text=True, check=True, timeout=900, cwd=REPO,
     )
-    return json.loads(out.stdout)["result"]
-
-
-def parse_rating(text: str) -> dict:
-    m = re.search(r"\{[\s\S]*\}", text.strip())
-    if not m:
-        raise ValueError(f"no JSON in rater output: {text[:300]}")
-    return json.loads(m.group(0))
-
-
-def file_hash(path: Path) -> str:
-    return subprocess.run(["git", "hash-object", str(path)],
-                          capture_output=True, text=True, check=True, cwd=REPO).stdout.strip()
-
-
-def tests_pass() -> bool:
-    # Scope to tests/ — the project's `workspace/transient/test_*.py` are scratch
-    # scripts that crash on pytest's argv handling.
-    r = subprocess.run(["uv", "run", "pytest", "tests/", "-q", "--no-header", "-x"],
-                       capture_output=True, text=True, cwd=REPO)
-    return r.returncode == 0
-
-
-def revert(path: Path) -> None:
-    subprocess.run(["git", "checkout", "--", str(path)], check=True, cwd=REPO)
-
-
-def cycle(path: Path) -> dict:
-    rate = parse_rating(claude(RATER.format(path=path, conv=CONVENTIONS, target=TARGET_SCORE),
-                               tools=("Read",)))
-    if rate["score"] >= TARGET_SCORE or not rate["cuts"]:
-        return {"phase": "stop", "rate": rate}
-
-    pre = file_hash(path)
-    claude(FIXER.format(path=path, conv=CONVENTIONS,
-                        cuts=json.dumps(rate["cuts"], indent=2)),
-           tools=("Read", "Edit", "Bash"))
-    post = file_hash(path)
-
-    if pre == post:
-        return {"phase": "no_diff", "rate": rate}
-
-    if not tests_pass():
-        revert(path)
-        return {"phase": "revert", "rate": rate}
-
-    return {"phase": "ok", "rate": rate, "post_hash": post}
+    text = json.loads(out.stdout)["result"]
+    return json.loads(re.search(r"\{[\s\S]*\}", text).group(0))
 
 
 def refine(path: Path) -> list[dict]:
+    """Drive up to ``MAX_CYCLES`` of rate→fix→test on ``path``. Stops on stable taste."""
     log = []
     for n in range(MAX_CYCLES):
         logger.info(f"  cycle {n + 1}/{MAX_CYCLES}")
-        try:
-            r = cycle(path)
-        except subprocess.TimeoutExpired as e:
-            log.append({"cycle": n, "error": f"timeout: {e}"})
-            break
-        log.append({"cycle": n, "ts": datetime.now(UTC).isoformat(), **r})
-        score = r["rate"]["score"]
-        n_cuts = len(r["rate"]["cuts"])
-        logger.info(f"    score={score}/10 cuts={n_cuts} phase={r['phase']}")
-        if r["phase"] in ("stop", "no_diff", "revert"):
-            break
+        rate = claude(RATER.format(path=path, conv=CONVENTIONS, target=TARGET), tools=("Read",))
+        entry = {"cycle": n, "ts": datetime.now(UTC).isoformat(), "rate": rate}
+        log.append(entry)
+        score, cuts = rate["score"], rate["cuts"]
+        logger.info(f"    score={score}/10 cuts={len(cuts)}")
+        if score >= TARGET or not cuts:
+            return log
+
+        pre = subprocess.check_output(["git", "hash-object", str(path)], cwd=REPO, text=True).strip()
+        claude(FIXER.format(path=path, conv=CONVENTIONS, cuts=json.dumps(cuts, indent=2)),
+               tools=("Read", "Edit", "Bash"))
+        post = subprocess.check_output(["git", "hash-object", str(path)], cwd=REPO, text=True).strip()
+        if pre == post:
+            entry["phase"] = "no_diff"
+            return log
+
+        if subprocess.run(["uv", "run", "pytest", "tests/", "-q", "--no-header", "-x"],
+                          cwd=REPO, capture_output=True).returncode != 0:
+            subprocess.check_call(["git", "checkout", "--", str(path)], cwd=REPO)
+            entry["phase"] = "revert"
+            return log
+        entry["phase"] = "ok"
     return log
 
 
@@ -153,8 +115,7 @@ def main():
         log = refine(path)
         out = OUT_DIR / f"{path.name}.json"
         out.write_text(json.dumps(log, indent=2))
-        final = log[-1]["rate"]["score"] if log and "rate" in log[-1] else None
-        logger.info(f"    final score: {final}, log: {out}")
+        logger.info(f"    final: score={log[-1]['rate']['score']}, log={out}")
 
 
 if __name__ == "__main__":

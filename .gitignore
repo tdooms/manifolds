@@ -9,7 +9,19 @@
 /artifacts/figures
 /artifacts/manifolds
 /artifacts/diagnostics
+/artifacts/logs
+/artifacts/review
+/artifacts/reports
+/artifacts/experiments
+/artifacts/presentation
+/artifacts/transient
+/artifacts/videos
+/test-results
+/convert.py
 workspace/transient/
+
+# Release archive built by bin/make_archive.sh — never commit
+/bae-neurips.zip
 
 __pycache__/
 *.pyc
@@ -20,8 +32,8 @@ erasers/
 /frontend/dist/
 /frontend/.svelte-kit/
 /frontend/.astro/
+/frontend/.vite/
 /frontend/node_modules/
-/.wrangler/
 
 # Editor / OS noise
 .DS_Store

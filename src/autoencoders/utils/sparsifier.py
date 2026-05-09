@@ -24,8 +24,7 @@ class _Mask(nn.Module):
 
 
 class Sparsifier:
-    def __init__(self, linears, nnz, total_steps, mask_fn=topk_mask, warmup=0.5, finetune=0.2):
-        self.mask_fn = mask_fn
+    def __init__(self, ae, *, nnz, total_steps, warmup=0.5, finetune=0.2):
         self.target_nnz = nnz
         self.warmup_end = int(warmup * total_steps)
         self.finetune_start = int((1 - finetune) * total_steps)
@@ -33,10 +32,10 @@ class Sparsifier:
         self.items = []
         if nnz >= 1.0:
             return
-        for lin in linears:
+        for lin, mask_fn in ae.sparsify:
             m = _Mask(lin.weight)
             parametrize.register_parametrization(lin, "weight", m)
-            self.items.append((lin, m.mask, lin.parametrizations.weight.original))
+            self.items.append((lin, m.mask, lin.parametrizations.weight.original, mask_fn))
 
     @property
     def nnz(self) -> float:
@@ -50,9 +49,9 @@ class Sparsifier:
             return
         t = min(1.0, self._step / max(1, self.warmup_end))
         keep_frac = self.target_nnz + (1 - self.target_nnz) * (1 - t) ** 2
-        for _, mask, w in self.items:
+        for _, mask, w, mask_fn in self.items:
             k = round(w.numel() * keep_frac)
-            mask.copy_(self.mask_fn(w, k))
+            mask.copy_(mask_fn(w, k))
 
     def freeze(self):
         """Bake the mask into the raw weight; drop the parametrization wrapper."""

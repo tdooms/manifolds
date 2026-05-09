@@ -5,10 +5,15 @@ triple — no per-class ``loss_fn`` override needed.
 import torch
 from torch import nn
 
-from autoencoders.base import Autoencoder, format_hoyer
+from autoencoders.base import Autoencoder
 
 
 class TopK(Autoencoder, kind="topk"):
+    """Standard k-sparse vector-recon SAE: ``encode(x) = topk(W_e x, k)``,
+    ``decode(h) = W_d h``. Reports vector NMSE ``s = ‖x̂ - x‖² / ‖x‖²`` (the
+    ``reconstruction`` triple uses ``target = ‖x‖²``, not ``‖x‖⁴`` — see paper §D
+    for the closed-form conversion to product-space units)."""
+
     def __init__(self, config) -> None:
         super().__init__(config)
         self.k = config.k
@@ -19,18 +24,6 @@ class TopK(Autoencoder, kind="topk"):
         torch.nn.init.orthogonal_(self.encoder.weight)
         with torch.no_grad():
             self.decoder.weight.copy_(self.encoder.weight.T)                # tied init
-
-    @staticmethod
-    def format_name(config) -> str:
-        """Canonical save-folder name. ``x{d_latent//d_model}-k{k}-{hoyer}-{tags}``."""
-        exp = config.d_latent // config.d_model
-        parts = [config.kind, f"l{config.layer:02d}", f"x{exp}", f"k{config.k}",
-                 format_hoyer(config.hoyer), *config.tags]
-        return "-".join(parts)
-
-    @property
-    def name(self) -> str:
-        return self.format_name(self.config)
 
     def encode(self, x):
         pre = self.encoder(x)

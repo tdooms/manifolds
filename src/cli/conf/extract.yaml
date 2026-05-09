@@ -1,13 +1,5 @@
-# Extract config — inherits the shared model/data/seed defaults from train.yaml and adds
-# the harvest-specific `append` flag. Kept separate from train.yaml so harvesting and
-# training have non-overlapping CLI surfaces.
+# Extract config — inherits model/data/seed defaults from train.yaml. Extract refuses to
+# overwrite an existing cache; delete the directory to start fresh.
 defaults:
   - train
   - _self_
-
-# By default extract refuses to overwrite or extend an existing cache (fail-fast). Set
-# append=true to extend: skips already-consumed source samples by `total_steps × batch_size`,
-# uses a distinct RNG (seed + n_existing_shards), and updates the manifest cumulatively
-# (total_steps, total_tokens, mu, sequences). Crash mid-extract leaves the prior manifest
-# intact (it is rewritten LAST) so existing data stays loadable.
-append: false

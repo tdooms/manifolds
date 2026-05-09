@@ -1,12 +1,12 @@
 """Pareto frontier — reconstruction NMSE vs activation Hoyer density across the α-sweep.
 
 For each (kind, α) hsweep checkpoint, evaluate ``loss_fn`` on the fixed eval batch and
-read off ``train/mse`` and ``train/hoyer``. Three curves: identity (no D), sparse
-(D + sparsifier on), dense (D + sparsifier off). Lower-left is better: sparser
+read off ``mse`` and ``hoyer`` from its metrics. Three curves: atomic (no D), composite
+(D + sparsifier on), quadratic (D + sparsifier off). Lower-left is better: sparser
 activations *and* lower recon error.
 
-Sparse pulls the 2×-trained ``hsweep2x`` checkpoints; identity and dense use the
-standard ``hsweep`` checkpoints.
+Composite pulls the 2×-trained ``hsweep2x`` checkpoints; atomic and quadratic use
+the standard ``hsweep`` checkpoints.
 """
 import pathlib
 
@@ -14,23 +14,29 @@ import plotly.graph_objects as go
 import polars as pl
 import torch
 
-from autoencoders import Autoencoder
-from autoencoders.paths import base_name, cache_path
-from autoencoders.utils import Cache
-from figures import D_MODEL, EVAL_TOKENS, HOOK, LAYER, MODEL_NAME
+from autoencoders import ACTIVATIONS, Autoencoder
+from autoencoders.utils import Activations
 from figures.theme import COLORS, HOYERS
 
+MODEL_NAME = "Qwen/Qwen3.5-0.8B"
+D_MODEL = 1024
+LAYER = 18
+HOOK = "mlp"
+EVAL_TOKENS = 8192                                                          # one full training batch (32 × 256)
+
 KINDS = (
-    ("identity", "hsweep",   dict(d_latent=D_MODEL * 16)),
-    ("sparse",   "hsweep2x", dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
-    ("dense",    "hsweep",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+    ("atomic",    "hsweep",   dict(d_latent=D_MODEL * 16)),
+    ("composite", "hsweep2x", dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+    ("quadratic", "hsweep",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
 )
 
 
 def prepare(cache_dir: pathlib.Path) -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
-    acts, *_ = next(iter(Cache(cache_path(base_name(MODEL_NAME), LAYER, HOOK),
-                               batch_size=EVAL_TOKENS, model_name=MODEL_NAME, layer=LAYER, hook=HOOK)))
+    base = MODEL_NAME.lower().split("/")[-1]
+    acts, *_ = next(iter(Activations(path=ACTIVATIONS / f"{base}-l{LAYER:02d}-{HOOK}",
+                                     batch_size=EVAL_TOKENS,
+                                     model_name=MODEL_NAME, layer=LAYER, hook=HOOK)))
     acts = acts.cuda().bfloat16()
     for kind, tag, dims in KINDS:
         rows = []
@@ -39,8 +45,8 @@ def prepare(cache_dir: pathlib.Path) -> None:
                                   hoyer=h, tags=(tag,), **dims).cuda().bfloat16()
             ae.canonicalize()
             with torch.no_grad():
-                _, m = ae.loss_fn(acts, torch.zeros((), device="cuda"))
-            rows.append({"alpha": h, "mse": float(m["train/mse"]), "hoyer": float(m["train/hoyer"])})
+                _, m = ae.loss_fn(acts, torch.zeros((), device=acts.device))
+            rows.append({"alpha": h, "mse": float(m["mse"]), "hoyer": float(m["hoyer"])})
         pl.DataFrame(rows).write_ipc(cache_dir / f"{kind}.feather")
 
 

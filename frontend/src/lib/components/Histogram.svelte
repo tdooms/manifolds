@@ -1,40 +1,32 @@
-<script>
-  import { bindChart } from "../echart.js";
-  import { theme } from "../theme.js";
+<script lang="ts">
+  import type { CallbackDataParams } from "echarts/types/dist/shared";
+  import { bindChart } from "../chart";
+  import { adaptive, compact } from "../format";
+  import { theme } from "../theme";
 
-  let { counts, edges, title = "" } = $props();
-  let node;
-  let chart = $state(null);
+  // ``counts`` is N bins, ``edges`` is N+1 bin boundaries — the off-by-one is
+  // typed so callers don't slip.
+  let { counts, edges }: { counts: number[]; edges: number[] } = $props();
+  let node: HTMLDivElement;
+  let chart = $state<ReturnType<typeof bindChart> | null>(null);
 
   $effect(() => {
-    if (!node) return;
-    chart = bindChart(node);
-    return () => { chart.dispose(); chart = null; };
+    const c = chart = bindChart(node);
+    return () => { c.dispose(); chart = null; };
   });
 
   $effect(() => {
-    if (!chart || !counts || !edges) return;
+    const c = chart;
+    if (!c) return;
     const t = theme();
     const centers = edges.slice(0, -1).map((e, i) => (e + edges[i + 1]) / 2);
-    const niceX = (v) => {
-      const n = Number(v), a = Math.abs(n);
-      if (a < 1e-9) return "0";
-      if (a >= 10) return n.toFixed(0);
-      if (a >= 1) return n.toFixed(1);
-      return n.toFixed(2);
-    };
-    const niceY = (v) => {
-      if (v >= 1e6) return `${(v / 1e6).toFixed(0)}M`;
-      if (v >= 1e3) return `${(v / 1e3).toFixed(0)}k`;
-      return v.toFixed(0);
-    };
-    chart.set({
+    // ECharts feeds tick values as strings sometimes (numeric x-axis).
+    // Snap a near-zero value to "0" so the central tick reads cleanly.
+    const xLabel = (v: number | string) => Math.abs(Number(v)) < 1e-9 ? "0" : adaptive(Number(v));
+    c.set({
       backgroundColor: "transparent",
       animationDuration: 250,
-      title: title
-        ? { text: title, textStyle: { color: t.muted, fontSize: 12, fontWeight: "normal" } }
-        : undefined,
-      grid: { left: 56, right: 16, top: title ? 32 : 12, bottom: 28, containLabel: false },
+      grid: { left: 56, right: 16, top: 12, bottom: 28, containLabel: false },
       tooltip: {
         trigger: "axis",
         // `shadow` makes the entire column hoverable, including zero-count bins
@@ -43,9 +35,13 @@
         backgroundColor: t.base200,
         borderColor: t.base300,
         textStyle: { color: t.baseContent, fontSize: 12 },
-        formatter: (p) => {
+        // ``trigger: "axis"`` always yields an array of per-series datums.
+        // ECharts's option-level ``TooltipFormatterCallback`` is a 7-way union
+        // across every trigger / format combination; we narrow once here.
+        formatter: (params) => {
+          const p = params as CallbackDataParams[];
           const i = p[0].dataIndex;
-          return `<span style="color:${t.muted}">h ≈</span> ${niceX(centers[i])}<br>` +
+          return `<span style="color:${t.muted}">h ≈</span> ${xLabel(centers[i])}<br>` +
                  `<span style="color:${t.muted}">count</span> ${counts[i]}`;
         },
       },
@@ -53,7 +49,7 @@
         // Value-axis lets ECharts pick round-number tick positions automatically.
         type: "value",
         splitNumber: 5,
-        axisLabel: { fontSize: 11, color: t.faint, formatter: niceX },
+        axisLabel: { fontSize: 11, color: t.faint, formatter: xLabel },
         axisLine: { lineStyle: { color: t.base300 } },
         axisTick: { show: false },
         splitLine: { show: false },
@@ -62,7 +58,7 @@
         type: "log",
         logBase: 10,
         min: 1,
-        axisLabel: { fontSize: 11, color: t.faint, formatter: niceY },
+        axisLabel: { fontSize: 11, color: t.faint, formatter: compact },
         axisTick: { show: false },
         splitLine: { lineStyle: { color: t.base200 } },
       },

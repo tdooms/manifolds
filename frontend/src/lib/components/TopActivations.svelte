@@ -1,41 +1,45 @@
-<script>
+<script lang="ts">
+  import type { PointsData } from "../types";
+  import TokenChip from "./TokenChip.svelte";
+
   // Two stacks: top-N firing positive (primary) and top-N firing negative
   // (error). Mirrors the diverging colormap on the 3D scatter — color-mix in
   // srgb-linear matches the shader's linear-RGB interpolation toward the
-  // base-300 neutral, so low |h| values fade to gray exactly like the dots.
-  let { points, top = 6 } = $props();
+  // base-300 neutral, so low |activation| values fade to gray exactly like the
+  // dots.
+  let { points, top = 6 }: { points: PointsData; top?: number } = $props();
 
   let split = $derived.by(() => {
-    const { signed, contextCodes, contextStride: s, vocab } = points;
-    const n = signed.length;
+    const { activation, context, contextLength, vocab } = points;
+    const n = activation.length;
     const idx = Array.from({ length: n }, (_, i) => i);
-    const positive = idx.filter((i) => signed[i] > 0)
-      .sort((a, b) => signed[b] - signed[a]).slice(0, top);
-    const negative = idx.filter((i) => signed[i] < 0)
-      .sort((a, b) => signed[a] - signed[b]).slice(0, top);
-    const centre = s >> 1;
+    const positive = idx.filter((i) => activation[i] > 0)
+      .sort((a, b) => activation[b] - activation[a]).slice(0, top);
+    const negative = idx.filter((i) => activation[i] < 0)
+      .sort((a, b) => activation[a] - activation[b]).slice(0, top);
+    const centre = contextLength >> 1;
 
     const maxAbs = Math.max(
-      ...positive.map((i) => signed[i]),
-      ...negative.map((i) => -signed[i]),
+      ...positive.map((i) => activation[i]),
+      ...negative.map((i) => -activation[i]),
       1e-12,
     );
 
-    const row = (i) => {
-      const tokens = new Array(s);
-      for (let j = 0; j < s; j++) tokens[j] = vocab[contextCodes[i * s + j]];
-      return { tokens, centre, value: signed[i], intensity: Math.abs(signed[i]) / maxAbs };
+    const row = (i: number) => {
+      const tokens = new Array<string>(contextLength);
+      for (let j = 0; j < contextLength; j++) tokens[j] = vocab[context[i * contextLength + j]];
+      return { tokens, centre, value: activation[i], intensity: Math.abs(activation[i]) / maxAbs };
     };
     return { positive: positive.map(row), negative: negative.map(row) };
   });
 
-  const fmt = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2);
-  const mix = (tone, intensity) =>
+  const fmt = (v: number) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2);
+  const mix = (tone: string, intensity: number) =>
     `color-mix(in srgb-linear, var(--color-${tone}) ${Math.round(intensity * 100)}%, var(--color-base-300))`;
 </script>
 
 <div class="flex flex-col gap-3 overflow-y-auto">
-  {#each [[split.positive, "primary"], [split.negative, "error"]] as [rows, tone]}
+  {#each [{ rows: split.positive, tone: "primary" }, { rows: split.negative, tone: "error" }] as { rows, tone }}
     {#if rows.length}
       <section class="flex flex-col">
         <ul class="flex flex-col font-mono text-xs">
@@ -46,13 +50,8 @@
                 style="color: {mix(tone, row.intensity)}"
               >{fmt(row.value)}</span>
               <span class="truncate flex-1">
-                {#each row.tokens as t, i}<span
-                    class={i === row.centre
-                      ? tone === "primary"
-                        ? "bg-primary/15 text-primary font-semibold rounded-sm px-0.5"
-                        : "bg-error/15 text-error font-semibold rounded-sm px-0.5"
-                      : "text-base-content/40"}
-                  >{t}</span>{/each}
+                {#each row.tokens as t, i}<TokenChip token={t}
+                    active={i === row.centre} positive={tone === "primary"} />{/each}
               </span>
             </li>
           {/each}

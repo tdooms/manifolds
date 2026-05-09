@@ -1,1 +1,0 @@
-from autoencoders.experimental.composite_weighted import CompositeWeighted

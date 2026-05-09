@@ -1,13 +1,13 @@
 # Bilinear Autoencoders
 
-Official repository for [finding manifolds with bilinear autoencoders](https://openreview.net/pdf?id=ybJXIh4vcF).
+Reference implementation accompanying the bilinear-autoencoder paper (anonymous NeurIPS submission).
 
 ## Quickstart
 
 ```bash
 uv sync --extra dev
 uv run extract                                                                 # base model → activation cache
-uv run train activations=_activations/qwen3.5-0.8b-l18-mlp autoencoder.kind=sparse  # cache → AE weights
+uv run train activations=_activations/qwen3.5-0.8b-l18-mlp autoencoder.kind=composite  # cache → AE weights
 uv run dashboard _weights/qwen3.5-0.8b/<name>                                  # cache + AE → per-composite manifold data
 cd frontend && npm install && npm run dev                                      # http://localhost:5173
 ```
@@ -20,12 +20,12 @@ A trained AE loads with:
 from autoencoders import Autoencoder
 
 ae = Autoencoder.load(
-    "Qwen/Qwen3.5-0.8B", "sparse",
+    "Qwen/Qwen3.5-0.8B", "composite",
     layer=18, d_model=1024, d_hidden=16384, d_latent=8192, hoyer=0.3,
     tags=("hsweep",),
 )
 # Or load any checkpoint folder directly (works for production/...):
-ae = Autoencoder.from_path("_weights/qwen3.5-0.8b/production/sparse-l18-x16-b8-h3e-1")
+ae = Autoencoder.from_path("_weights/qwen3.5-0.8b/production/composite-l18-x16-b8-h3e-1")
 ```
 
 ## Pipeline
@@ -36,22 +36,25 @@ train    ─►  _weights/<base>/<config.name>/        (config.json + model.safe
 render   ─►  artifacts/manifolds/<base>/<config.name>/   (per-composite feather + json)
 ```
 
-Five `uv run` entrypoints. Hydra-driven; `train.yaml` is the shared config, `extract.yaml` inherits and adds the harvest-only `append` flag.
+Seven `uv run` entrypoints (`extract`, `train`, `dashboard`, `figure`, `cluster`, `record`, `refine`). Hydra-driven; `train.yaml` is the shared config, `extract.yaml` inherits.
 
 | Command | Reads | Writes | Config |
 | --- | --- | --- | --- |
 | `uv run extract` | streamed HF dataset | `_activations/...` | [`extract.yaml`](src/cli/conf/extract.yaml) |
 | `uv run train` | `_activations/...` (cache) **or** base model (live) | `_weights/...` | [`train.yaml`](src/cli/conf/train.yaml) |
 | `uv run dashboard <weights>` | `_activations/...` + `_weights/...` | `artifacts/manifolds/...` | — |
-| `uv run prepare <fig>` | `_weights/...`, `_activations/...` | `artifacts/figures/cache/<fig>/` (the data bottleneck) | — |
-| `uv run plot <fig>` | `artifacts/figures/cache/<fig>/` | `artifacts/figures/{pdf,png}/<fig>.{pdf,png}` | — |
+| `uv run cluster <id>` | active dump (`artifacts/manifolds/...`) | `artifacts/manifolds/.../latent_NNNNN.cluster.json` + `clusters.json` | — |
+| `uv run figure prepare <fig>` | `_weights/...`, `_activations/...` | `artifacts/figures/cache/<fig>/` (the data bottleneck) | — |
+| `uv run figure plot <fig>` | `artifacts/figures/cache/<fig>/` | `artifacts/figures/{pdf,png}/<fig>.{pdf,png}` | — |
+| `uv run figure all <fig>` | (both above) | (both above) | — |
+| `uv run record <id>` | active dump | `artifacts/videos/composite_NNNNN.{mp4,gif}` | — |
 | `uv run refine <file>...` | (any source file) | `artifacts/review/<file>.json` (iterative claude-subagent code-taste loop) | — |
 
 `prepare` and `plot` are split by a strict data bottleneck: `prepare` is the only step that touches the GPU and produces the cached `compute()` output, `plot` is pure-render and reproduces the same figure from cache alone. Re-rendering after a render-only edit (palette, layout) is GPU-free; only math changes that affect `compute()` need a re-`prepare`.
 
 Both `extract` and `train` are **fail-fast** about state:
 
-- `extract` refuses to write into a directory that already has a `manifest.json`. Pass `append=true` to extend.
+- `extract` refuses to write into a directory that already has a `manifest.json`. Delete the directory to start fresh.
 - `train activations=<path>` validates the cache's manifest against `model_name`, `hook_layer`, `hook_target`, `data.name`, `data.subset`, `data.sequence_length` — any mismatch crashes immediately. `train` without `activations=` enters live mode (no validation needed; the live source IS the source of truth).
 
 A fresh clone with no data needs only `uv sync --extra dev` + the four pipeline commands to reproduce every artefact end-to-end. Live mode reduces this to three commands (`extract` skipped).
@@ -83,17 +86,17 @@ token_id = seqs[seq_idx[0], pos[0]]
 
 Bias-free, ``(n, d_model)`` flat input. Bilinear forward `f = (Lx) ⊙ (Rx)`; loss is per-token NMSE — bilinear AEs against `xxᵀ` (`/ ‖x‖⁴`), TopK against `x` (`/ ‖x‖²`). Both land in `[0, 1]`.
 
-| Kind | Class | Has `D`? | Hoyer measured on |
-| --- | --- | --- | --- |
-| `identity` | `Primitive` | no | features `f` |
-| `sparse` | `Composite` | yes | latents `h = D · f` (Sparsifier on at train time) |
-| `dense` | `Composite` | yes | latents `h` (Sparsifier off — same architecture, different training mode) |
-| `topk` | `TopK` | no | top-k inside the encoder; baseline SAE |
-| `sparse-weighted` | `CompositeWeighted` (retired, load-only) | yes | — |
+| Kind | Class | Has `D`? | Sparsifier | Notes |
+| --- | --- | --- | --- | --- |
+| `atomic` | `Primitive` | no | n/a | bilinear product is the latent |
+| `composite` | `Composite` | yes | on (`nnz=0.001`) | masked `D` at train time |
+| `quadratic` | `Quadratic(Composite)` | yes | off | subclass overrides `sparsify → []`; save name omits `-b{bot}-` |
+| `topk` | `TopK` | no | n/a | top-k inside encoder; baseline SAE |
+| `composite-weighted` | `CompositeWeighted(Composite)` (retired, load-only) | yes | — | — |
 
 Each class implements `encode(x) → latent` + `reconstruction(latent, x) → (recon_sq, cross, target)`. The parent owns the loss assembly and Hoyer regularizer; the triple unifies bilinear (target = ‖x‖⁴) with vector-recon TopK (target = ‖x‖²) under a single `loss_fn`.
 
-`Composite` registers under `kind="sparse"` with `aliases=("dense",)` — same forward, the kind tag in the save name distinguishes the training mode.
+`Quadratic` is a real subclass of `Composite`, not an alias — overriding `sparsify` (returns `[]`, so the Sparsifier sees nothing) and `format_name` (drops the `-b{bot}-` segment). Subclassing keeps the kind-specific behaviour in the language, not in `if config.kind == ...` branches scattered across the codebase.
 
 ## Analysis
 
@@ -103,15 +106,21 @@ Each class implements `encode(x) → latent` + `reconstruction(latent, x) → (r
 
 ## Dashboard
 
-Static site under [frontend/](frontend/) — Astro + Svelte + Tailwind / DaisyUI + Three.js (3D scatter) + ECharts + Apache Arrow. Reads `artifacts/manifolds/<base>/<name>/`; the active AE is set in [frontend/src/lib/data.js](frontend/src/lib/data.js).
+Static site under [frontend/](frontend/) — SvelteKit + Tailwind / DaisyUI + Three.js (3D scatter) + ECharts + Apache Arrow. Reads `artifacts/manifolds/<base>/<name>/`; the active AE is set in [frontend/src/lib/manifest.json](frontend/src/lib/manifest.json) (written by `uv run dashboard <weights> --repoint`).
 
 ```bash
 cd frontend && npm install && npm run dev          # http://localhost:5173
 ```
 
-Deploy via `bin/deploy.sh` (one-shot push of the active AE to R2 + Cloudflare Pages).
-Required env / config: `rclone` configured with an `r2:` remote, `wrangler` authenticated,
-`R2_BUCKET` / `R2_PUBLIC_HASH` / `PAGES_PROJECT` / `PAGES_URL` set at the top of the script.
+```bash
+cd frontend && npm run build                       # static site → frontend/dist/
+```
+
+### Curation pipeline
+
+`uv run dashboard <weights> --describe` runs one batched Claude call per ~80 latents in parallel, labelling every alive latent into `curated.json` (`{labels: {id: label}}`). Incremental: re-running only re-labels missing IDs, so threshold/schema changes only pay for newcomers.
+
+`uv run cluster <id>` does deep autointerp on a single latent. KMeans on the (x, y, z) projection (`k=6`, `random_state=0`), per-cluster firing-token frequency stats + top-|h| contexts, one Claude call labels each cluster. Writes `latent_NNNNN.cluster.json` next to the per-latent feather and rebuilds `clusters.json` (the index of clustered latents that drives the landing-page sidebar). Re-run for any latent you want to dig into.
 
 ## Paper experiments
 
@@ -134,7 +143,7 @@ for L in 0 2 4 6 8 10 12 14 16 18 20 22; do
   PAD=$(printf "%02d" $L)
   uv run train --multirun \
     layer=$L activations=_activations/qwen3.5-0.8b-l${PAD}-mlp \
-    autoencoder.kind=sparse,identity,dense \
+    autoencoder.kind=composite,atomic,quadratic \
     autoencoder.d_hidden=16384 autoencoder.d_latent=8192 autoencoder.hoyer=0.3 \
     'autoencoder.tags=[lsweep]' project=bae promote=true
 done
@@ -148,28 +157,28 @@ for L in 0 2 4 6 8 10 12 14 16 18 20 22; do
 done
 ```
 
-Saves to `<kind>-l<NN>-x16-b8-h3e-1-lsweep` (Composite) / `identity-l<NN>-x8-h3e-1-lsweep` / `topk-l<NN>-x8-k32-h0-lsweep` and mirrors to `production/`.
+Saves to `<kind>-l<NN>-x16-b8-h3e-1-lsweep` (Composite) / `atomic-l<NN>-x8-h3e-1-lsweep` / `topk-l<NN>-x8-k32-h0-lsweep` and mirrors to `production/`.
 
 ### Pareto + similarity figures ([src/figures/pareto.py](src/figures/pareto.py), [src/figures/similarity.py](src/figures/similarity.py))
 
-α-sweep at layer 18: `sparse` at 2× expansion, `dense` and `identity` at 1× expansion, all 11 hoyer values:
+α-sweep at layer 18: `composite` at 2× expansion, `quadratic` and `atomic` at 1× expansion, all 11 hoyer values:
 
 ```bash
 uv run train --multirun \
   activations=_activations/qwen3.5-0.8b-l18-mlp \
-  autoencoder.kind=sparse autoencoder.d_hidden=16384 autoencoder.d_latent=8192 \
+  autoencoder.kind=composite autoencoder.d_hidden=16384 autoencoder.d_latent=8192 \
   autoencoder.hoyer=0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0 \
   'autoencoder.tags=[hsweep2x]' project=bae promote=true
 
 uv run train --multirun \
   activations=_activations/qwen3.5-0.8b-l18-mlp \
-  autoencoder.kind=dense autoencoder.d_hidden=16384 autoencoder.d_latent=8192 \
+  autoencoder.kind=quadratic autoencoder.d_hidden=16384 autoencoder.d_latent=8192 \
   autoencoder.hoyer=0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0 \
   'autoencoder.tags=[hsweep]' project=bae promote=true
 
 uv run train --multirun \
   activations=_activations/qwen3.5-0.8b-l18-mlp \
-  autoencoder.kind=identity autoencoder.d_latent=16384 \
+  autoencoder.kind=atomic autoencoder.d_latent=16384 \
   autoencoder.hoyer=0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0 \
   'autoencoder.tags=[hsweep]' project=bae promote=true
 ```
@@ -179,10 +188,10 @@ Granularity matches `HOYERS = (0.0, 0.1, …, 1.0)` in [src/figures/theme.py](sr
 ### Render
 
 ```bash
-uv run prepare layers && uv run plot layers          # GPU; eval on cached layer-batches
-uv run prepare pareto && uv run plot pareto          # GPU
-uv run prepare similarity && uv run plot similarity  # GPU; pairwise B_k Frobenius
-uv run prepare feature && uv run plot feature        # CPU; reads an existing manifold dump
+uv run figure all layers          # GPU; eval on cached layer-batches
+uv run figure all pareto          # GPU
+uv run figure all similarity      # GPU; pairwise B_k Frobenius
+uv run figure all feature         # CPU; reads an existing manifold dump
 ```
 
 `prepare` is the only step that touches the GPU; `plot` reads the figure cache and is GPU-free. Re-rendering after a palette / layout edit doesn't need a re-`prepare`.
@@ -197,14 +206,14 @@ Currently archived:
 
 | Path | Run | MSE | Notes |
 | --- | --- | --- | --- |
-| `_weights/qwen3.5-0.8b/production/sparse-l18-x16-b8-h3e-1/` | 8192 steps × batch=64, hoyer=0.3, nnz=0.001 | 0.352 | Production baseline. |
+| `_weights/qwen3.5-0.8b/production/composite-l18-x16-b8-h3e-1/` | 8192 steps × batch=64, hoyer=0.3, nnz=0.001 | 0.352 | Production baseline. |
 
 Long-form run with the closed-form decorrelation penalty:
 
 ```bash
 uv run train \
   activations=_activations/qwen3.5-0.8b-l18-mlp \
-  autoencoder.kind=sparse \
+  autoencoder.kind=composite \
   autoencoder.d_hidden=16384 autoencoder.d_latent=8192 \
   autoencoder.hoyer=0.3 autoencoder.penalty=0.1 \
   sparsifier.nnz=0.001 \
@@ -238,15 +247,19 @@ src/
   autoencoders/
     base.py            Config + Autoencoder ABC + save/load + canonicalize
     paths.py           canonical artifact paths
-    composite.py       Composite (kind="sparse", aliases=("dense",))
-    primitive.py       Primitive (kind="identity")
+    composite.py       Composite (kind="composite") + Quadratic(Composite) (kind="quadratic")
+    primitive.py       Primitive (kind="atomic")
     topk.py            TopK SAE baseline
-    experimental/      retired kinds — load-only fallback (e.g. sparse-weighted)
+    experimental/      retired kinds — load-only fallback (e.g. composite-weighted)
     utils/             cache, sparsifier, hooks
   analysis/manifold.py per-composite eigvec projections + intensity + h
   cli/                 train, extract, dashboard, prepare, plot, refine entrypoints
   figures/             paper figure modules
 frontend/              Astro + Svelte dashboard
-tests/                 pytest (61 tests covering invariants, conservation, gauge, schedule, ...)
-artifacts/             figures, manifolds, reports — gitignored except reports
+tests/                 pytest (71 tests covering invariants, conservation, gauge, schedule, ...)
+artifacts/             figures, manifolds, reports — gitignored
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

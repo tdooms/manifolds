@@ -4,5 +4,5 @@ dist/
 .vite/
 static/data
 _logs/
-
-.wrangler/
+test-results/
+playwright-report/

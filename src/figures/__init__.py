@@ -8,6 +8,9 @@ Each figure module exports::
 ``cli/prepare.py`` runs ``prepare`` and ``cli/plot.py`` runs ``plot`` and writes
 ``<name>.{pdf,png}`` per :data:`FORMATS`. Importing this package registers the
 ``paper`` plotly template as the default — every figure inherits.
+
+Eval rigs (model_name / layer / hook / d_model / token budget) belong to the
+figure module that uses them, not here — each figure declares what it operates on.
 """
 import pathlib
 
@@ -21,11 +24,4 @@ opt_einsum.strategy = "auto-hq"                                             # bi
 FIGS = pathlib.Path("artifacts/figures")
 CACHE = FIGS / "cache"
 FORMATS = ("pdf", "png")
-FIGURES = ("composites", "feature", "layers", "pareto", "similarity")       # drives `--list`
-
-# Eval rig — single source of truth, every figure imports as needed.
-MODEL_NAME = "Qwen/Qwen3.5-0.8B"
-D_MODEL = 1024                                                              # Qwen3.5-0.8B hidden size
-LAYER = 18
-HOOK = "mlp"
-EVAL_TOKENS = 8192                                                          # one full training batch (32 × 256)
+FIGURES = ("composites", "feature", "layers", "layers_gemma", "layers_llama", "pareto", "similarity")

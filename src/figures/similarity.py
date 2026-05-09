@@ -9,8 +9,8 @@
 
 Layout: 4 columns × 2 rows. Columns 1-3 are per-kind α-sweeps (12×12, init + 11 α);
 column 4 compares the three kinds head-to-head at α=0.3 (3×3, in-cell values).
-Each kind has its own white→colour gradient — dense red, sparse purple, identity
-blue, cross gray.
+Each kind has its own white→colour gradient — quadratic red, composite purple,
+atomic blue, cross gray.
 """
 import pathlib
 from itertools import product
@@ -21,14 +21,16 @@ from safetensors.torch import load_file, save_file
 
 from analysis.similarity import pairwise
 from autoencoders import Autoencoder
-from figures import D_MODEL, MODEL_NAME
 from figures.theme import BG, COLORS, HOYERS
+
+MODEL_NAME = "Qwen/Qwen3.5-0.8B"
+D_MODEL = 1024
 
 # (kind, tag, load-dims). d_hidden absent for non-Composite kinds.
 SWEEPS = (
-    ("dense",    "hsweep",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
-    ("sparse",   "hsweep2x", dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
-    ("identity", "hsweep",   dict(d_latent=D_MODEL * 16)),
+    ("quadratic", "hsweep",   dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+    ("composite", "hsweep2x", dict(d_hidden=D_MODEL * 16, d_latent=D_MODEL * 8)),
+    ("atomic",    "hsweep",   dict(d_latent=D_MODEL * 16)),
 )
 CROSS_LABELS = tuple(s[0] for s in SWEEPS)
 CROSS_ALPHA = 0.3
@@ -46,7 +48,7 @@ def prepare(cache_dir: pathlib.Path) -> None:
         for ae in aes:
             ae.canonicalize()
         proto = aes[0]
-        uninit = type(proto)(proto.config).to(**proto._like())
+        uninit = type(proto)(proto.config).to(next(proto.parameters()))
         uninit.canonicalize()                                               # gauge-match the trained AEs
         frob, hung = pairwise([uninit, *aes])
         save_file({"frobenius": frob, "hungarian": hung}, cache_dir / f"{kind}.safetensors")
@@ -71,9 +73,7 @@ def plot(cache_dir: pathlib.Path) -> go.Figure:
             block = z if kind == "cross" else z[1:, 1:]                     # α-sweep: skip uninit row/col
             n = block.shape[0]
             pct = 100 * float(block.sum() - block.trace()) / (n * n - n)
-            name = kind.capitalize()
-            label = "Frobenius" if metric == "frobenius" else "Hungarian"
-            titles.append(f"<b>{name} · {label}</b>"
+            titles.append(f"<b>{kind.capitalize()} · {metric.capitalize()}</b>"
                           f"<br><span style='font-size:11px;opacity:0.6'>⟨off-diag⟩ = {pct:.0f}%</span>")
 
     fig = make_subplots(rows=2, cols=4, subplot_titles=titles,
