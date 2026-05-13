@@ -4,7 +4,7 @@
     uv run record 711 1402 6100 -s 12          # several at 12s each
     uv run record --all                        # every composite with a map.json
 
-Saves MP4 into ``artifacts/videos/``. Requires the dev server running at the
+Saves MP4 into ``artifacts/paper/videos/``. Requires the dev server running at the
 ``--base`` URL. Vendored static ffmpeg via ``imageio-ffmpeg`` — no system
 install needed.
 
@@ -20,9 +20,9 @@ One-time setup:
 """
 import argparse
 import asyncio
+import json
 import math
 import pathlib
-import re
 import subprocess
 import tempfile
 
@@ -30,9 +30,9 @@ import imageio_ffmpeg
 from loguru import logger
 from playwright.async_api import async_playwright
 
-from autoencoders.utils import active_dump
+from analysis import atlas
 
-VIDEOS_DIR = pathlib.Path("artifacts/videos")
+VIDEOS_DIR = pathlib.Path("artifacts/paper/videos")
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 FPS = 60
 TARGET_ASPECT = 4 / 3                                                          # video width/height
@@ -116,9 +116,8 @@ def main():
     if args.all:
         if args.composites:
             raise SystemExit("--all and explicit ids are mutually exclusive")
-        args.composites = sorted(
-            int(re.search(r"composite_(\d+)\.cluster\.json", p.name).group(1))
-            for p in active_dump().glob("composite_*.cluster.json"))
+        # Clustered ids come from the atlas's clusters.json (the authority).
+        args.composites = json.loads((atlas.active() / "clusters.json").read_text())
         logger.info(f"recording {len(args.composites)} clustered composites")
 
     if not args.composites:

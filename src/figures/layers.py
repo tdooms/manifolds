@@ -27,7 +27,7 @@ import polars as pl
 import torch
 
 from analysis.recon import product_nmse
-from autoencoders import ACTIVATIONS, Autoencoder
+from autoencoders import ACTIVATIONS, WEIGHTS, Autoencoder, Config
 from autoencoders.utils import Activations
 from figures.theme import COLORS
 
@@ -56,16 +56,17 @@ def _kinds(d_model: int, x_hidden: int, x_latent: int):
 
 def _prepare(cache_dir: pathlib.Path, model_name: str, d_model: int, layers: tuple, kinds: tuple) -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
-    base = model_name.lower().split("/")[-1]
-    acts = {layer: next(iter(Activations(path=ACTIVATIONS / f"{base}-l{layer:02d}-{HOOK}",
+    short = model_name.lower().split("/")[-1]
+    bases = {layer: f"{short}-l{layer:02d}-{HOOK}" for layer in layers}
+    acts = {layer: next(iter(Activations(path=ACTIVATIONS / bases[layer],
                                          batch_size=EVAL_TOKENS,
                                          model_name=model_name, layer=layer, hook=HOOK)))[0].cuda().bfloat16()
             for layer in layers}
     cols = {kind: [] for kind, _ in kinds}
     cols["topk_n"] = []                                                     # ‖x̂‖²/‖x‖² for the §D conversion
     for (kind, kw), layer in product(kinds, layers):
-        ae = Autoencoder.load(model_name, kind, layer=layer, d_model=d_model,
-                              tags=("lsweep",), **kw).cuda().bfloat16()
+        name = Config(kind=kind, d_model=d_model, tags=("lsweep",), **kw).name
+        ae = Autoencoder.from_path(WEIGHTS / bases[layer] / name).cuda().bfloat16()
         ae.canonicalize()
         with torch.no_grad():
             _, m = ae.loss_fn(acts[layer], torch.zeros((), device=acts[layer].device))

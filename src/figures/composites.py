@@ -27,11 +27,14 @@ from plotly.subplots import make_subplots
 from safetensors.torch import load_file, save_file
 
 from analysis.spectrum import eigvalsh_per_latent, encoder_support, trace_norm_share
-from autoencoders import Autoencoder
+from autoencoders import WEIGHTS, Autoencoder, Config
 from figures.theme import COLORS, INK
 
 MODEL_NAME = "Qwen/Qwen3.5-0.8B"
 D_MODEL = 1024
+LAYER = 18
+HOOK = "mlp"
+BASE = f"{MODEL_NAME.lower().split('/')[-1]}-l{LAYER:02d}-{HOOK}"
 
 # (kind, tags, load-dims). Production composite is the un-tagged save; quadratic at α=0.3
 # is under the hsweep tag (no separate "production" save was kept).
@@ -46,8 +49,8 @@ def prepare(cache_dir: pathlib.Path) -> None:
     """One safetensors per kind: full eigvals (m, d_model) + support."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     for kind, tags, dims in AES:
-        ae = Autoencoder.load(MODEL_NAME, kind, layer=18, d_model=D_MODEL,
-                              hoyer=ALPHA, tags=tags, **dims).cuda().bfloat16()
+        name = Config(kind=kind, d_model=D_MODEL, hoyer=ALPHA, tags=tags, **dims).name
+        ae = Autoencoder.from_path(WEIGHTS / BASE / name).cuda().bfloat16()
         ae.canonicalize()
         ids = torch.arange(ae.down.weight.shape[0], device=ae.down.weight.device)
         save_file({"eigvals": eigvalsh_per_latent(ae, ids).float().cpu(),

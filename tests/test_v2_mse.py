@@ -11,7 +11,7 @@ from autoencoders import Autoencoder
 def test_zero_output_saturates_at_one(device):
     d_model = 64
     ae = Autoencoder.from_config(
-        "atomic", d_model=d_model, d_latent=4 * d_model, hoyer=0.0, layer=0
+        "atomic", d_model=d_model, d_latent=4 * d_model, hoyer=0.0
     ).to(device)
 
     with torch.no_grad():
@@ -26,7 +26,7 @@ def test_zero_output_saturates_at_one(device):
 def test_feature_equals_weight_inner_product(device):
     """Forward ``f = (left·x) ⊙ (right·x)`` is the bare bilinear product — no centering, no preprocess."""
     ae = Autoencoder.from_config(
-        "atomic", d_model=32, d_latent=128, hoyer=0.0, layer=0
+        "atomic", d_model=32, d_latent=128, hoyer=0.0
     ).to(device).double()
 
     x = torch.randn(4, 32, device=device, dtype=torch.float64)
@@ -41,7 +41,7 @@ def test_composite_cross_term_equals_h_squared(device):
     inner product ⟨recon, xx⊤⟩ via the rank-1 expansion.
     """
     ae = Autoencoder.from_config(
-        "composite", d_model=32, d_hidden=128, d_latent=64, hoyer=0.0, layer=0
+        "composite", d_model=32, d_hidden=128, d_latent=64, hoyer=0.0
     ).to(device).double()
     x = torch.randn(8, 32, device=device, dtype=torch.float64)
     f = (x @ ae.left.weight.T) * (x @ ae.right.weight.T)
@@ -53,7 +53,7 @@ def test_composite_cross_term_equals_h_squared(device):
 def test_offset_does_not_leak_into_forward(device):
     """``self.offset`` lives only in the regulariser path. ``forward(x)`` is offset-invariant."""
     ae = Autoencoder.from_config(
-        "composite", d_model=32, d_hidden=128, d_latent=64, hoyer=0.0, layer=0
+        "composite", d_model=32, d_hidden=128, d_latent=64, hoyer=0.0
     ).to(device).double()
     x = torch.randn(4, 32, device=device, dtype=torch.float64)
     f0 = ae(x).clone()
@@ -72,7 +72,7 @@ def test_train_hoyer_metric_logs_mean_density(device, hoyer):
     """
     from autoencoders.base import density
     ae = Autoencoder.from_config(
-        "composite", d_model=32, d_hidden=128, d_latent=64, hoyer=hoyer, layer=0
+        "composite", d_model=32, d_hidden=128, d_latent=64, hoyer=hoyer
     ).to(device).double()
     x = torch.randn(16, 32, device=device, dtype=torch.float64)
     _, metrics = ae.loss_fn(x, torch.tensor(1.0, device=device))

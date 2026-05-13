@@ -21,7 +21,7 @@ from figures import theme as _theme
 _ = _theme  # importing theme registers the plotly template as the default
 opt_einsum.strategy = "auto-hq"                                             # bilinear tile-pair einsums OOM without it
 
-FIGS = pathlib.Path("artifacts/figures")
+FIGS = pathlib.Path("artifacts/paper/figures")
 CACHE = FIGS / "cache"
 FORMATS = ("pdf", "png")
 FIGURES = ("composites", "feature", "layers", "layers_gemma", "layers_llama", "pareto", "similarity")

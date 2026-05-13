@@ -20,11 +20,14 @@ from plotly.subplots import make_subplots
 from safetensors.torch import load_file, save_file
 
 from analysis.similarity import pairwise
-from autoencoders import Autoencoder
+from autoencoders import WEIGHTS, Autoencoder, Config
 from figures.theme import BG, COLORS, HOYERS
 
 MODEL_NAME = "Qwen/Qwen3.5-0.8B"
 D_MODEL = 1024
+LAYER = 18
+HOOK = "mlp"
+BASE = f"{MODEL_NAME.lower().split('/')[-1]}-l{LAYER:02d}-{HOOK}"
 
 # (kind, tag, load-dims). d_hidden absent for non-Composite kinds.
 SWEEPS = (
@@ -38,13 +41,17 @@ PALETTES = {kind: [(0.0, BG), (1.0, COLORS[kind])] for kind in (*CROSS_LABELS, "
 PALETTES["cross"] = PALETTES["topk"]                                        # neutral grey for cross-kind heatmap
 
 
+def _load(kind: str, hoyer: float, tag: str, dims: dict) -> Autoencoder:
+    name = Config(kind=kind, d_model=D_MODEL, hoyer=hoyer, tags=(tag,), **dims).name
+    return Autoencoder.from_path(WEIGHTS / BASE / name).cuda().bfloat16()
+
+
 def prepare(cache_dir: pathlib.Path) -> None:
     """Per-kind safetensors files keep partial re-runs cheap. Crashes loudly if any α
     checkpoint is missing — the figure depends on the full sweep."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     for kind, tag, dims in SWEEPS:
-        aes = [Autoencoder.load(MODEL_NAME, kind, layer=18, d_model=D_MODEL,
-                                hoyer=h, tags=(tag,), **dims).cuda().bfloat16() for h in HOYERS]
+        aes = [_load(kind, h, tag, dims) for h in HOYERS]
         for ae in aes:
             ae.canonicalize()
         proto = aes[0]
@@ -52,9 +59,7 @@ def prepare(cache_dir: pathlib.Path) -> None:
         uninit.canonicalize()                                               # gauge-match the trained AEs
         frob, hung = pairwise([uninit, *aes])
         save_file({"frobenius": frob, "hungarian": hung}, cache_dir / f"{kind}.safetensors")
-    cross_aes = [Autoencoder.load(MODEL_NAME, kind, layer=18, d_model=D_MODEL,
-                                  hoyer=CROSS_ALPHA, tags=(tag,), **dims).cuda().bfloat16()
-                 for kind, tag, dims in SWEEPS]
+    cross_aes = [_load(kind, CROSS_ALPHA, tag, dims) for kind, tag, dims in SWEEPS]
     for ae in cross_aes:
         ae.canonicalize()
     frob, hung = pairwise(cross_aes)

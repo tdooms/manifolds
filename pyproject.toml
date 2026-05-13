@@ -1,7 +1,7 @@
 [project]
 name = "bae"
 version = "0.1.0"
-description = "Reference implementation for the bilinear autoencoder paper (anonymous NeurIPS submission)."
+description = "General-purpose bilinear autoencoder toolkit for dimensionality reduction; ships the bilinear-autoencoder paper companion as its canonical example."
 readme = "README.md"
 requires-python = ">=3.13"
 license = { text = "MIT" }
@@ -17,7 +17,7 @@ dependencies = [
     "huggingface_hub",
     "safetensors",
     "datasets",
-    "transformers @ git+https://github.com/huggingface/transformers.git@bbb51c83c151c3285d7f0e63ea6a68165c61cc58",  # pin to a known-good commit
+    "transformers @ git+https://github.com/huggingface/transformers.git@bbb51c83c151c3285d7f0e63ea6a68165c61cc58", # pin to a known-good commit
     "tokenizers",
     "wandb",
     "hf_xet",
@@ -40,10 +40,14 @@ dependencies = [
     "kahypar",
     "playwright>=1.50.0",
     "imageio-ffmpeg>=0.6.0",
+    "cotengra>=0.7.5",
+    "matplotlib>=3.10.9",
+    "jax[cuda12]>=0.10.0",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
+examples = ["scanpy>=1.10", "anndata"]                                  # MNIST uses sklearn (already in core); scRNA needs scanpy
 
 [tool.ruff]
 line-length = 120
@@ -72,6 +76,7 @@ extract = "cli.extract:main"
 figure = "cli.figure:main"
 dashboard = "cli.dashboard:main"
 cluster = "cli.cluster:main"
+collapse = "cli.collapse:main"
 record = "cli.record:main"
 refine = "cli.refine:main"
 

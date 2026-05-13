@@ -30,7 +30,7 @@ export const fetchBuffer = (fetch: Fetch, url: string): Promise<ArrayBuffer> =>
 
 // Workspace experiments live alongside the active AE's data root, indexed by a
 // top-level ``experiments/index.json``. Dev / preview servers resolve the path
-// via the ``frontend/static/data/experiments`` symlink to ``artifacts/experiments``.
+// via the ``frontend/static/data/experiments`` symlink to ``artifacts/paper/experiments``.
 const expRoot = `${import.meta.env.VITE_DATA_URL ?? `${base}/data`}/experiments`;
 export const experimentUrl = (slug: string, path: string): string => `${expRoot}/${slug}/${path}`;
 export const experimentsIndexUrl = (): string => `${expRoot}/index.json`;

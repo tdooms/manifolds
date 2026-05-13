@@ -4,7 +4,7 @@
 
     uv run figure --list
     uv run figure prepare similarity layers
-    uv run figure plot similarity                # writes pdf + png to artifacts/figures/
+    uv run figure plot similarity                # writes pdf + png to artifacts/paper/figures/
     uv run figure all similarity                 # prepare then plot
 """
 import argparse

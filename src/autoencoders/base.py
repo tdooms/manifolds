@@ -1,4 +1,4 @@
-"""``Config`` (pure hyperparameter bag) and registry-aware ``Autoencoder`` base.
+"""``Config`` (pure architecture + training hyperparameters) and registry-aware ``Autoencoder`` base.
 
 Each child implements:
 
@@ -8,6 +8,10 @@ Each child implements:
 * ``network(mod)`` — quimb tensor-network view (optional).
 * ``self.offset`` — learned Hoyer shift (allocated in the child's ``__init__``).
 
+``Config`` is dataset-agnostic — it carries architecture + training hyperparameters only.
+Dataset provenance (e.g. LM ``Source`` with model_name/layer/hook) is co-located in the
+save folder as ``source.json`` but never enters ``Config`` itself.
+
 Save-folder name comes from ``Config.name`` — one rule, all kinds.
 """
 import json
@@ -16,12 +20,10 @@ import pathlib
 from dataclasses import dataclass
 
 import torch
-from huggingface_hub import HfApi, snapshot_download
+from huggingface_hub import HfApi
 from jaxtyping import Float
 from safetensors.torch import load_file, save_model
 from torch import Tensor, nn
-
-from autoencoders import WEIGHTS
 
 # HuggingFace Hub repo id pattern. ``{base}`` is replaced with the model's base name
 # (e.g. ``qwen3.5-0.8b``). Set ``BAE_HF_REPO_FMT`` to push under your own namespace.
@@ -44,29 +46,30 @@ def _hoyer_tag(x: float) -> str:
 
 @dataclass(kw_only=True)
 class Config:
-    """Pure-data hyperparameter bag. ``Config.name`` is the canonical save-folder name."""
-    layer: int
+    """Architecture + training hyperparameters. Dataset-agnostic — provenance
+    (LM layer/hook, dataset name) lives in a sibling ``Source`` co-located in the
+    save folder, never in ``Config``. ``Config.name`` is the canonical save-folder name."""
     kind: str
     d_model: int
     d_latent: int
     d_hidden: int | None = None
     hoyer: float = 0.0
-    hook: str = "mlp"
     tags: tuple[str, ...] = ()
     tiles: int = 4
     k: int | None = None
     penalty: float = 0.1
+    n_factors: int = 1                                                      # monarch only: chain depth (1 = single M, 2 = MM*-like)
 
     def __post_init__(self):
         self.tags = tuple(self.tags)
 
     @property
     def name(self) -> str:
-        """``{kind}-l{NN}-x{exp}[-b{bot}][-k{K}]-{hoyer}[-{tags}]``. Single rule across kinds:
+        """``{kind}-x{exp}[-b{bot}][-k{K}]-{hoyer}[-{tags}]``. Single rule across kinds:
         ``b{bot}`` only when there's a separate latent bottleneck (Composite/Quadratic);
         ``k{K}`` only for TopK."""
         exp = (self.d_hidden or self.d_latent) // self.d_model
-        parts = [self.kind, f"l{self.layer:02d}", f"x{exp}"]
+        parts = [self.kind, f"x{exp}"]
         if self.d_hidden:
             parts.append(f"b{self.d_latent // self.d_model}")
         if self.k:
@@ -139,40 +142,28 @@ class Autoencoder(nn.Module):
 
     @staticmethod
     def from_path(path: pathlib.Path | str) -> "Autoencoder":
-        """Load an AE from any weights folder (config.json + model.safetensors)."""
+        """Load from a folder containing ``config.json`` + ``model.safetensors``. A
+        sibling ``source.json``, if present, is dataset provenance — read it as a
+        plain dict with ``json.loads((path / "source.json").read_text())`` at the
+        call site."""
         path = pathlib.Path(path)
         ae = Autoencoder.from_config(**json.loads((path / "config.json").read_text()))
         ae.load_state_dict(load_file(str(path / "model.safetensors")), strict=True)
         return ae
 
-    def save(self, base: str) -> pathlib.Path:
-        """Write ``WEIGHTS / <base> / <name> / {config.json, model.safetensors}``.
-        Returns the folder path so callers can chain (``promote``, ``push``)."""
-        base = base.lower().split("/")[-1]
-        folder = WEIGHTS / base / self.config.name
+    def save(self, folder: pathlib.Path) -> pathlib.Path:
+        """Write ``config.json`` + ``model.safetensors`` into ``folder``. The caller
+        owns the path — for the LM pipeline that's
+        ``WEIGHTS / f"{model_short}-l{layer:02d}-{hook}" / ae.config.name`` and the
+        caller writes its own ``source.json`` alongside. Returns ``folder``."""
         folder.mkdir(parents=True, exist_ok=True)
         save_model(self, folder / "model.safetensors")
         (folder / "config.json").write_text(json.dumps(vars(self.config), indent=2))
         return folder
 
-    def push(self, base: str) -> None:
-        """Upload the saved folder to ``BAE_HF_REPO_FMT.format(base=...)``. Caller saved first."""
-        base = base.lower().split("/")[-1]
-        HfApi().upload_folder(folder_path=WEIGHTS / base / self.config.name,
-                              path_in_repo=self.config.name,
-                              repo_id=_HF_REPO_FMT.format(base=base))
-
-    @staticmethod
-    def load(base: str, kind: str, *, hf: bool = False, **config_kw) -> "Autoencoder":
-        """Load via the canonical save-folder name. Caller passes the Config kwargs they
-        used to train; ``Config.name`` builds the folder name."""
-        base = base.lower().split("/")[-1]
-        name = Config(kind=kind, **config_kw).name
-        if hf:
-            folder = pathlib.Path(snapshot_download(repo_id=_HF_REPO_FMT.format(base=base),
-                                                   allow_patterns=[f"{name}/*"])) / name
-        else:
-            folder = WEIGHTS / base / name
-        return Autoencoder.from_path(folder)
+    def push(self, folder: pathlib.Path, *, repo: str) -> None:
+        """Upload ``folder`` to HuggingFace Hub ``repo``, placing its contents under
+        ``folder.name``. Caller saved first."""
+        HfApi().upload_folder(folder_path=folder, path_in_repo=folder.name, repo_id=repo)
 
 

@@ -5,23 +5,17 @@
 /_logs
 /_weights
 /uv.lock
-/artifacts/cache
-/artifacts/figures
-/artifacts/manifolds
-/artifacts/diagnostics
-/artifacts/logs
-/artifacts/review
-/artifacts/reports
-/artifacts/experiments
-/artifacts/presentation
-/artifacts/transient
-/artifacts/videos
 /test-results
-/convert.py
-workspace/transient/
 
-# Release archive built by bin/make_archive.sh — never commit
-/bae-neurips.zip
+# artifacts/ — everything ignored except tracked reports and the paper-companion README
+/artifacts/*
+!/artifacts/reports/
+!/artifacts/reports/**
+!/artifacts/paper/
+/artifacts/paper/*
+!/artifacts/paper/README.md
+
+workspace/transient/
 
 __pycache__/
 *.pyc

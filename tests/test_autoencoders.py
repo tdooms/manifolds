@@ -14,7 +14,7 @@ KINDS = (
 
 @pytest.fixture(params=KINDS, ids=lambda k: k["kind"])
 def autoencoder(request, device):
-    return Autoencoder.from_config(d_model=64, hoyer=0.1, layer=0, **request.param).to(device)
+    return Autoencoder.from_config(d_model=64, hoyer=0.1, **request.param).to(device)
 
 
 def test_forward_shape(autoencoder, acts):

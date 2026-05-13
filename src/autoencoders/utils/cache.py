@@ -9,6 +9,11 @@ Both modes yield ``(acts, seq_idx, pos)`` token-flat with BOS / pad dropped — 
 contract everywhere. ``Activations.write(path, steps)`` runs the live source and dumps
 ``shard_*`` + ``sequences`` + ``manifest.json``; the live ``input_ids`` flow into the
 sequences table without surfacing in the public iterator.
+
+LM dataset provenance for a trained AE is a plain dict ``{"model_name", "layer", "hook"}``
+saved as ``source.json`` next to ``config.json``. The save-base path is
+``<model_name>.lower().split('/')[-1] + f"-l{layer:02d}-{hook}"`` — kept as an inline
+f-string at the 4-5 call sites that need it.
 """
 import json
 import pathlib

@@ -14,7 +14,7 @@ import plotly.graph_objects as go
 import polars as pl
 import torch
 
-from autoencoders import ACTIVATIONS, Autoencoder
+from autoencoders import ACTIVATIONS, WEIGHTS, Autoencoder, Config
 from autoencoders.utils import Activations
 from figures.theme import COLORS, HOYERS
 
@@ -23,6 +23,7 @@ D_MODEL = 1024
 LAYER = 18
 HOOK = "mlp"
 EVAL_TOKENS = 8192                                                          # one full training batch (32 × 256)
+BASE = f"{MODEL_NAME.lower().split('/')[-1]}-l{LAYER:02d}-{HOOK}"
 
 KINDS = (
     ("atomic",    "hsweep",   dict(d_latent=D_MODEL * 16)),
@@ -33,16 +34,15 @@ KINDS = (
 
 def prepare(cache_dir: pathlib.Path) -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
-    base = MODEL_NAME.lower().split("/")[-1]
-    acts, *_ = next(iter(Activations(path=ACTIVATIONS / f"{base}-l{LAYER:02d}-{HOOK}",
+    acts, *_ = next(iter(Activations(path=ACTIVATIONS / BASE,
                                      batch_size=EVAL_TOKENS,
                                      model_name=MODEL_NAME, layer=LAYER, hook=HOOK)))
     acts = acts.cuda().bfloat16()
     for kind, tag, dims in KINDS:
         rows = []
         for h in HOYERS:
-            ae = Autoencoder.load(MODEL_NAME, kind, layer=LAYER, d_model=D_MODEL,
-                                  hoyer=h, tags=(tag,), **dims).cuda().bfloat16()
+            name = Config(kind=kind, d_model=D_MODEL, hoyer=h, tags=(tag,), **dims).name
+            ae = Autoencoder.from_path(WEIGHTS / BASE / name).cuda().bfloat16()
             ae.canonicalize()
             with torch.no_grad():
                 _, m = ae.loss_fn(acts, torch.zeros((), device=acts.device))

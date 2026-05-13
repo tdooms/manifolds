@@ -27,7 +27,7 @@ def _setup(tmp_path, *, dim=8, d_hidden=16, d_latent=8, steps=4, batch=4):
     write_shards(tmp_path, _fake_source(steps, batch, dim), meta=META, steps=steps, shard_size=8)
     cache = Activations(path=tmp_path, batch_size=batch)
     ae = Autoencoder.from_config(kind="composite", d_model=dim, d_hidden=d_hidden,
-                                 d_latent=d_latent, hoyer=0.0, layer=0, tiles=1).float()
+                                 d_latent=d_latent, hoyer=0.0, tiles=1).float()
     return ae, cache
 
 

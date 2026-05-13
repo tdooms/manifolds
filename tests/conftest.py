@@ -31,6 +31,6 @@ def tiny_ae():
         torch.manual_seed(0)
         return Autoencoder.from_config(
             kind=kind, d_model=d_model, d_hidden=d_hidden, d_latent=d_latent,
-            hoyer=0.1, layer=0, tiles=1, **extra,
+            hoyer=0.1, tiles=1, **extra,
         ).to(dtype)
     return _make

@@ -19,8 +19,8 @@ from autoencoders.utils import Activations
 @torch.no_grad()
 def main(cfg: DictConfig) -> None:
     opt_einsum.strategy = "auto-hq"
-    base = cfg.model_name.lower().split("/")[-1]
-    out = ACTIVATIONS / f"{base}-l{cfg.layer:02d}-{cfg.hook}"
+    short = cfg.model_name.lower().split("/")[-1]
+    out = ACTIVATIONS / f"{short}-l{cfg.layer:02d}-{cfg.hook}"
     if (out / "manifest.json").exists():
         raise SystemExit(f"cache already exists at {out}. Delete the directory to start fresh.")
     Activations(model_name=cfg.model_name, layer=cfg.layer, hook=cfg.hook,
