@@ -29,9 +29,9 @@ BASE=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['base'])"
 NAME=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['name'])" "$MANIFEST")
 SRC="$SCRIPT_DIR/../artifacts/manifolds/$BASE/$NAME"
 
-# Pre-flight: every file the frontend fetches at boot must exist non-empty.
-# The post-deploy curl below catches 404 but not 200-with-0-bytes; this loop
-# catches both.
+# Pre-flight: the files the frontend fetches at boot must all exist non-empty.
+# ``clusters.json`` is written by ``uv run cluster <id>`` and drives the
+# landing-page sidebar — without it the sidebar silently empties on prod.
 for f in index.json index.feather vocab.json curated.json clusters.json; do
     [[ -s "$SRC/$f" ]] || { echo "missing or empty: $SRC/$f — re-run 'uv run dashboard <weights>' (and 'uv run cluster <id>' for clusters.json)"; exit 1; }
 done

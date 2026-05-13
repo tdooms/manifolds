@@ -1,4 +1,4 @@
-"""``Config`` (pure architecture + training hyperparameters) and registry-aware ``Autoencoder`` base.
+"""``Config`` (arch + training hyperparameters) and registry-aware ``Autoencoder`` base.
 
 Each child implements:
 
@@ -8,11 +8,8 @@ Each child implements:
 * ``network(mod)`` — quimb tensor-network view (optional).
 * ``self.offset`` — learned Hoyer shift (allocated in the child's ``__init__``).
 
-``Config`` is dataset-agnostic — it carries architecture + training hyperparameters only.
-Dataset provenance (e.g. LM ``Source`` with model_name/layer/hook) is co-located in the
-save folder as ``source.json`` but never enters ``Config`` itself.
-
-Save-folder name comes from ``Config.name`` — one rule, all kinds.
+Save-folder name comes from ``Config.name`` — one rule, all kinds. LM provenance
+(model_name, layer, hook) lives in a sibling ``source.json``, not in ``Config``.
 """
 import json
 import os

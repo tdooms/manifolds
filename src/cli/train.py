@@ -12,8 +12,7 @@ validated against ``model_name``, ``layer``, ``hook``, ``data.name``, ``data.sub
 
 Saves to ``_weights/<model_short>-l<NN>-<hook>/<ae.name>/`` (e.g.
 ``_weights/qwen3.5-0.8b-l18-mlp/composite-x16-b8-h3e-1/``). A sibling ``source.json``
-records the LM provenance (``model_name``, ``layer``, ``hook``) so the dashboard can find
-the matching activation cache.
+records ``model_name`` / ``layer`` / ``hook`` so the dashboard can find the matching cache.
 """
 import json
 import os

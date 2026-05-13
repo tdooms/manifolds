@@ -1,61 +1,18 @@
 # Bilinear Autoencoders
 
-General-purpose bilinear-autoencoder toolkit for dimensionality reduction. Works on any `(n_samples, d)` tensor — MNIST images, single-cell gene expression, transformer activations, anything you can fit in memory or stream from disk. The original paper's LM-activation pipeline ships as the canonical worked example; see [artifacts/paper/](artifacts/paper/) for paper-companion recipes.
+Reference implementation accompanying the bilinear-autoencoder paper (anonymous NeurIPS submission). Same code fits any `(n, d)` tensor; [examples/](examples/) has MNIST and Tabula Sapiens scRNA notebooks.
 
 ## Quickstart
 
 ```bash
-uv sync                                                                            # core install
-uv sync --extra examples                                                           # adds scanpy / anndata for tutorial notebooks
-```
-
-```python
-import torch
-from autoencoders import Autoencoder
-
-x = torch.randn(50_000, 784, device="cuda")                                        # any (n, d) tensor on device
-ae = Autoencoder.from_config(kind="composite", d_model=784, d_hidden=4096, d_latent=2048, hoyer=0.3).cuda().float()
-
-# Train it as you would any PyTorch model — Muon for 2-D weights, AdamW for 1-D scalars.
-# Worked notebooks under examples/ show the full loop end-to-end.
-```
-
-[`examples/mnist.ipynb`](examples/mnist.ipynb) — 28×28 digits → bilinear receptive fields (top eigenvector of `B_k` as a 28×28 image).
-[`examples/tabula_sapiens.ipynb`](examples/tabula_sapiens.ipynb) — scRNA → cell-type latents via scanpy preprocessing.
-
-## Autoencoders
-
-Bias-free, `(n, d_model)` flat input. Bilinear forward `f = (Lx) ⊙ (Rx)`; loss is per-token NMSE — bilinear AEs against `xxᵀ` (`/ ‖x‖⁴`), TopK against `x` (`/ ‖x‖²`). Both land in `[0, 1]`.
-
-| Kind | Class | Has `D`? | Sparsifier | Notes |
-| --- | --- | --- | --- | --- |
-| `atomic` | `Primitive` | no | n/a | bilinear product is the latent |
-| `composite` | `Composite` | yes | on (`nnz=0.001`) | masked `D` at train time |
-| `quadratic` | `Quadratic(Composite)` | yes | off | subclass overrides `sparsify → []`; save name omits `-b{bot}-` |
-| `topk` | `TopK` | no | n/a | top-k inside encoder; baseline SAE |
-
-Each class implements `encode(x) → latent` + `reconstruction(latent, x) → (recon_sq, cross, target)`. The parent owns the loss assembly and Hoyer regularizer; the triple unifies bilinear (target = ‖x‖⁴) with vector-recon TopK (target = ‖x‖²) under a single `loss_fn`.
-
-`Config` carries **architecture + training** hyperparameters only (`kind`, `d_model`, `d_latent`, `d_hidden`, `hoyer`, `k`, `tiles`, `penalty`, `tags`). Dataset provenance (transformer layer, hook target, gene panel id, …) lives at the orchestration layer — tutorials feed a flat tensor; the LM CLI carries `layer` + `hook` and writes them as a sibling `source.json` next to `config.json`.
-
-## Analysis
-
-[`Manifold`](src/analysis/manifold.py) eigendecomposes each composite's symmetric form `B_k = Σⱼ D[k,j]·(lⱼrⱼᵀ + rⱼlⱼᵀ)/2` and projects each input onto the top-3 eigvecs (3D scatter), colored by `xᵀ|B_k|x ≥ 0` (the PSD operator-absolute, no cancellation). `manifold.dump(...)` writes one feather + json pair per composite that the dashboard consumes directly.
-
-`canonicalize()` is a pure gauge fix: `‖L_j‖ = ‖R_j‖ = 1` and `⟨L_j, R_j⟩ ≥ 0`, with the absorbed scale moved into `D`. Forward, loss, and `B_k` are invariant. Run before rendering so the displayed signs and magnitudes are canonical.
-
-## Use case: LM activations
-
-The canonical worked example: extract residual-stream or MLP activations from a base LLM, train a bilinear AE on them, render per-composite manifolds, browse in the dashboard.
-
-```bash
-uv run extract                                                                     # base model → activation cache
+uv sync --extra dev
+uv run extract                                                                 # base model → activation cache
 uv run train activations=_activations/qwen3.5-0.8b-l18-mlp autoencoder.kind=composite  # cache → AE weights
-uv run dashboard _weights/qwen3.5-0.8b-l18-mlp/<name>                              # cache + AE → per-composite manifold data
-cd frontend && npm install && npm run dev                                          # http://localhost:5173
+uv run dashboard _weights/qwen3.5-0.8b-l18-mlp/<name>                          # cache + AE → per-composite manifold data
+cd frontend && npm install && npm run dev                                      # http://localhost:5173
 ```
 
-`uv run train` without `activations=` runs in **live mode**: activations stream from the base model on-the-fly, no disk usage, ~1.5× wall-time per step. Useful for layer sweeps where caching every layer would be wasteful.
+`uv run train` without `activations=` runs in **live mode**: activations stream from the base model on the fly, no disk usage, ~1.5× wall-time per step. Useful for layer sweeps where caching every layer would be wasteful.
 
 A trained AE loads with:
 
@@ -64,11 +21,11 @@ from autoencoders import Autoencoder
 ae = Autoencoder.from_path("_weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-h3e-1")
 ```
 
-### Pipeline
+## Pipeline
 
 ```text
 extract  ─►  _activations/<base>-l<NN>-<hook>/             (token-flat cache + sequences + manifest)
-train    ─►  _weights/<base>-l<NN>-<hook>/<ae.name>/       (config.json + model.safetensors)
+train    ─►  _weights/<base>-l<NN>-<hook>/<ae.name>/       (config.json + model.safetensors + source.json)
 render   ─►  artifacts/manifolds/<base>-l<NN>-<hook>/<ae.name>/  (per-composite feather + json)
 ```
 
@@ -92,9 +49,9 @@ Eight `uv run` entrypoints (`extract`, `train`, `dashboard`, `figure`, `cluster`
 Both `extract` and `train` are **fail-fast** about state:
 
 - `extract` refuses to write into a directory that already has a `manifest.json`. Delete the directory to start fresh.
-- `train activations=<path>` validates the cache's manifest against `model_name`, `hook_layer`, `hook_target`, `data.name`, `data.subset`, `data.sequence_length` — any mismatch crashes immediately. `train` without `activations=` enters live mode (no validation needed; the live source IS the source of truth).
+- `train activations=<path>` validates the cache's manifest against `model_name`, `layer`, `hook`, `data.name`, `data.subset`, `data.sequence_length` — any mismatch crashes immediately. `train` without `activations=` enters live mode (no validation needed; the live source IS the source of truth).
 
-### Cache layout
+## Cache layout
 
 The cache is **token-flat** with full provenance.
 
@@ -118,14 +75,35 @@ seqs = cache.sequences         # lazy-loaded once
 token_id = seqs[seq_idx[0], pos[0]]
 ```
 
-### Dashboard
+## Autoencoders
 
-Static site under [frontend/](frontend/) — SvelteKit + Tailwind / DaisyUI + Three.js (3D scatter) + ECharts + Apache Arrow. **LM-specific**: renders the token-context view (per-composite top-firing token windows, vocabulary, autointerp labels). For non-LM data, render inline in the tutorial notebooks.
+Bias-free, `(n, d_model)` flat input. Bilinear forward `f = (Lx) ⊙ (Rx)`; loss is per-token NMSE — bilinear AEs against `xxᵀ` (`/ ‖x‖⁴`), TopK against `x` (`/ ‖x‖²`). Both land in `[0, 1]`.
+
+| Kind | Class | Has `D`? | Sparsifier | Notes |
+| --- | --- | --- | --- | --- |
+| `atomic` | `Primitive` | no | n/a | bilinear product is the latent |
+| `composite` | `Composite` | yes | on (`nnz=0.001`) | masked `D` at train time |
+| `quadratic` | `Quadratic(Composite)` | yes | off | subclass overrides `sparsify → []`; save name omits `-b{bot}-` |
+| `topk` | `TopK` | no | n/a | top-k inside encoder; baseline SAE |
+
+Each class implements `encode(x) → latent` + `reconstruction(latent, x) → (recon_sq, cross, target)`. The parent owns the loss assembly and Hoyer regularizer; the triple unifies bilinear (target = ‖x‖⁴) with vector-recon TopK (target = ‖x‖²) under a single `loss_fn`.
+
+`Config` carries arch + training only (`kind`, `d_model`, `d_latent`, `d_hidden`, `hoyer`, `k`, `tiles`, `penalty`, `tags`). LM provenance — `model_name`, `layer`, `hook` — sits in a sibling `source.json` written next to `config.json`.
+
+## Analysis
+
+[`Manifold`](src/analysis/manifold.py) eigendecomposes each composite's symmetric form `B_k = Σⱼ D[k,j]·(lⱼrⱼᵀ + rⱼlⱼᵀ)/2` and projects each input onto the top-3 eigvecs (3D scatter), colored by `xᵀ|B_k|x ≥ 0` (the PSD operator-absolute, no cancellation). `manifold.dump(...)` writes one feather + json pair per composite that the dashboard consumes directly.
+
+`canonicalize()` is a pure gauge fix: `‖L_j‖ = ‖R_j‖ = 1` and `⟨L_j, R_j⟩ ≥ 0`, with the absorbed scale moved into `D`. Forward, loss, and `B_k` are invariant. Run before rendering so the displayed signs and magnitudes are canonical.
+
+## Dashboard
+
+Static site under [frontend/](frontend/) — SvelteKit + Tailwind / DaisyUI + Three.js (3D scatter) + ECharts + Apache Arrow. Renders the token-context view (per-composite top-firing token windows, vocabulary, autointerp labels).
 
 ```bash
 cd frontend && npm install && npm run dev          # http://localhost:5173
 cd frontend && npm run build                       # static site → frontend/dist/
-./frontend/deploy.sh                               # build + push artifacts to Cloudflare R2 + Pages
+./frontend/deploy.sh                               # build + push to Cloudflare R2 + Pages
 ```
 
 Each AE's dashboard data lives in `artifacts/manifolds/<base>-l<NN>-<hook>/<name>/` (Apache Arrow feathers + JSON sidecars). The **frontend owns the schemas** under [`frontend/src/lib/schemas/atlas.ts`](frontend/src/lib/schemas/atlas.ts); route loaders parse-on-read, and [`frontend/test/atlas_contract.test.ts`](frontend/test/atlas_contract.test.ts) validates the local active atlas. The Python side ([`src/analysis/atlas.py`](src/analysis/atlas.py)) is a dumb producer.
@@ -134,19 +112,20 @@ Each AE's dashboard data lives in `artifacts/manifolds/<base>-l<NN>-<hook>/<name
 
 `uv run cluster <id>` does deep autointerp on a single latent. KMeans on the (x, y, z) projection (`k=6`, `random_state=0`), per-cluster firing-token frequency stats + top-|h| contexts, one Claude call labels each cluster. Re-run for any latent you want to dig into.
 
-### Paper experiments
+## Paper experiments
 
 Layer sweeps, α-sweeps, privileged checkpoints, Aurora optimizer comparison — see [artifacts/paper/README.md](artifacts/paper/README.md).
 
 ## Conventions
 
 - **Token-flat is the universal interface.** Cache shards, AE forward, AE loss all operate on `(n, d_model)`. No reshapes, no attention masks past extraction. Higher-rank inputs to `forward`/`loss_fn` raise.
-- **Config is dataset-agnostic.** Autoencoder `Config` carries architecture + training only. Provenance (LM layer, hook, dataset name, …) lives at the orchestration layer — train.py's save-base name, the manifest under `_activations/`, the wandb run config.
+- **Provenance is canonical.** `(seq_idx, pos)` pairs are the primary key for any token; vocab IDs and decoded text are derived at presentation time.
 - **Manifest = "complete" sentinel.** `manifest.json` is written last; partial extracts leave shards but no manifest, so reruns start fresh instead of silently no-op'ing.
 - **Loss is per-token cosine-sim distance** against the pure quadratic `xxᵀ`: `error = ‖recon − xxᵀ‖² / ‖x‖⁴`, mean over tokens, in `[0, 1]` (after a `clamp_min` on the divisor).
 - **Manifold colour is non-negative.** Uses `|B| = V diag(|λ|) Vᵀ` so interfering eigvecs never cancel.
 - **No CWD-relative artifacts.** `WEIGHTS` / `ACTIVATIONS` / `MANIFOLDS` are anchored to the repo root; commands work from any subdir.
 - **`workspace/transient/`** holds one-off scripts. Anything repeated belongs in [src/cli/](src/cli/) as a `uv run` command.
+- **`artifacts/paper/figures/transient/`** holds throw-away PNGs from those scripts. If a plot proves worth keeping, promote it to a `src/figures/<name>.py` module so it joins `artifacts/paper/figures/{pdf,png}/` and is regenerable from cached `compute()`.
 - **`artifacts/reports/`** is tracked; everything else under `artifacts/` is gitignored.
 
 ## Repository layout
@@ -154,20 +133,19 @@ Layer sweeps, α-sweeps, privileged checkpoints, Aurora optimizer comparison —
 ```text
 src/
   autoencoders/
-    base.py            Config + Autoencoder ABC + save/load + canonicalize
-    paths.py           canonical artifact paths
+    base.py            Config + Autoencoder ABC + save/from_path + canonicalize
     composite.py       Composite (kind="composite") + Quadratic(Composite) (kind="quadratic")
     primitive.py       Primitive (kind="atomic")
     topk.py            TopK SAE baseline
     monarch.py         Monarch-matrix variant (cotengra TN contractions)
     experimental/      retired kinds — load-only fallback
-    utils/             cache (Activations), sparsifier, hooks, aurora optimizer
-  analysis/            manifold, spectrum, similarity, atlas — all general
+    utils/             Activations, Sparsifier, hooks, aurora optimizer
+  analysis/            manifold, spectrum, similarity, atlas
   cli/                 train, extract, dashboard, cluster, figure, collapse, record, refine
   figures/             paper figure modules
-examples/              tutorial notebooks (MNIST, Tabula Sapiens scRNA)
-frontend/              SvelteKit dashboard (LM-specific token-context view)
-tests/                 pytest (invariants, conservation, gauge, schedule, ...)
+examples/              MNIST + Tabula Sapiens notebooks
+frontend/              SvelteKit dashboard
+tests/                 pytest
 artifacts/
   paper/               paper-companion outputs (figures, experiments, videos) — gitignored
   reports/             tracked audit reports
