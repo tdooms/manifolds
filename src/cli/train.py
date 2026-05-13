@@ -25,10 +25,11 @@ import torch
 import wandb
 from omegaconf import DictConfig, OmegaConf
 from torch.backends import opt_einsum
+from torch.optim import Muon
+from tqdm import tqdm
 from transformers import AutoConfig
 
 from autoencoders import WEIGHTS, Autoencoder
-from autoencoders.training import train_loop
 from autoencoders.utils import Activations, Sparsifier
 
 _HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT", "{base}-scope")
@@ -77,6 +78,14 @@ def main(cfg: DictConfig) -> None:
         f"delete the directory or change `autoencoder.tags=` to differentiate this run."
     )
 
+    # Muon for 2-D weights, AdamW for 1-D scalars (e.g. Composite's per-latent Hoyer offset).
+    params = list(autoencoder.parameters())
+    weights = [p for p in params if p.dim() == 2]
+    scalars = [p for p in params if p.dim() != 2]
+    optimizers = [Muon(weights, lr=cfg.muon_lr, weight_decay=0)]
+    if scalars:
+        optimizers.append(torch.optim.AdamW(scalars, lr=cfg.muon_lr, weight_decay=0))
+
     sparsifier = Sparsifier(autoencoder, nnz=cfg.sparsifier.nnz, total_steps=cfg.steps,
                             warmup=cfg.sparsifier.warmup, finetune=cfg.sparsifier.finetune)
 
@@ -85,10 +94,38 @@ def main(cfg: DictConfig) -> None:
                       config=OmegaConf.to_container(cfg, resolve=True))
            if cfg.project else None)
 
-    train_loop(autoencoder, (acts for acts, *_ in cache),
-               steps=cfg.steps, warmup_steps=cfg.warmup_steps,
-               muon_lr=cfg.muon_lr, sparsifier=sparsifier, run=run)
+    progress = tqdm(zip(range(cfg.steps), cache), total=cfg.steps)
+    device = next(autoencoder.parameters()).device
+    scale = torch.zeros((), device=device)                                  # 0-dim; reused so torch.compile won't re-spec
 
+    for step, (acts, *_) in progress:                                       # provenance ignored at train time
+        acts = acts.to(device, non_blocking=True)
+        scale.fill_(min(1.0, step / max(1, cfg.warmup_steps)))              # warmup_steps=0 → scale=1 immediately
+        loss, metrics = autoencoder.loss_fn(acts, scale)
+        assert torch.isfinite(loss), f"step {step}: non-finite loss = {loss.item()}"
+
+        for opt in optimizers:
+            opt.zero_grad()
+        loss.backward()
+
+        progress.set_description(
+            f"loss = {loss:.5f} | mse = {metrics['mse']:.5f} | nnz = {sparsifier.nnz:.3f}"
+        )
+        if run:
+            run.log({f"train/{k}": v for k, v in metrics.items()} | {
+                "train/loss":          loss.item(),
+                "train/scale":         scale.item(),
+                "train/learning_rate": optimizers[0].param_groups[0]["lr"],
+                "train/nnz":           sparsifier.nnz,
+                "train/grad_norm":     torch.nn.utils.get_total_norm([p.grad for p in params]).item(),
+                "train/weight_norm":   torch.nn.utils.get_total_norm([p.data for p in params]).item(),
+            }, step=step, commit=True)
+
+        for opt in optimizers:
+            opt.step()
+        sparsifier.step()
+
+    sparsifier.freeze()
     saved = autoencoder.save(save_dir)
     (saved / "source.json").write_text(json.dumps(
         {"model_name": cfg.model_name, "layer": cfg.layer, "hook": cfg.hook}, indent=2))

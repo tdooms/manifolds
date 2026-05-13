@@ -12,15 +12,16 @@ uv sync --extra examples                                                        
 ```python
 import torch
 from autoencoders import Autoencoder
-from autoencoders.training import batches_from, train_loop
 
-x = torch.randn(50_000, 784).cuda()                                                # any (n, d) tensor
-ae = Autoencoder.from_config(kind="composite", d_model=784, d_hidden=4096, d_latent=2048, hoyer=0.3).cuda()
-train_loop(ae, batches_from(x, batch_size=256), steps=500)
-ae.save(pathlib.Path("_weights/my-dataset") / ae.name)                             # caller owns the path
+x = torch.randn(50_000, 784, device="cuda")                                        # any (n, d) tensor on device
+ae = Autoencoder.from_config(kind="composite", d_model=784, d_hidden=4096, d_latent=2048, hoyer=0.3).cuda().float()
+
+# Train it as you would any PyTorch model — Muon for 2-D weights, AdamW for 1-D scalars.
+# Worked notebooks under examples/ show the full loop end-to-end.
 ```
 
-Worked notebooks under [examples/](examples/): [`examples/mnist.ipynb`](examples/mnist.ipynb) (28×28 digits → bilinear receptive fields) and [`examples/tabula_sapiens.ipynb`](examples/tabula_sapiens.ipynb) (scRNA → cell-type latents via scanpy preprocessing).
+[`examples/mnist.ipynb`](examples/mnist.ipynb) — 28×28 digits → bilinear receptive fields (top eigenvector of `B_k` as a 28×28 image).
+[`examples/tabula_sapiens.ipynb`](examples/tabula_sapiens.ipynb) — scRNA → cell-type latents via scanpy preprocessing.
 
 ## Autoencoders
 
@@ -35,7 +36,7 @@ Bias-free, `(n, d_model)` flat input. Bilinear forward `f = (Lx) ⊙ (Rx)`; loss
 
 Each class implements `encode(x) → latent` + `reconstruction(latent, x) → (recon_sq, cross, target)`. The parent owns the loss assembly and Hoyer regularizer; the triple unifies bilinear (target = ‖x‖⁴) with vector-recon TopK (target = ‖x‖²) under a single `loss_fn`.
 
-`Config` carries **architecture + training** hyperparameters only (`kind`, `d_model`, `d_latent`, `d_hidden`, `hoyer`, `k`, `tiles`, `penalty`, `tags`). Dataset provenance (transformer layer, hook target, gene panel id, …) lives at the orchestration layer — `train_loop` takes a tensor source; the LM CLI carries `layer` + `hook` as part of the save-base name.
+`Config` carries **architecture + training** hyperparameters only (`kind`, `d_model`, `d_latent`, `d_hidden`, `hoyer`, `k`, `tiles`, `penalty`, `tags`). Dataset provenance (transformer layer, hook target, gene panel id, …) lives at the orchestration layer — tutorials feed a flat tensor; the LM CLI carries `layer` + `hook` and writes them as a sibling `source.json` next to `config.json`.
 
 ## Analysis
 
@@ -155,7 +156,6 @@ src/
   autoencoders/
     base.py            Config + Autoencoder ABC + save/load + canonicalize
     paths.py           canonical artifact paths
-    training.py        train_loop — dataset-agnostic inner loop
     composite.py       Composite (kind="composite") + Quadratic(Composite) (kind="quadratic")
     primitive.py       Primitive (kind="atomic")
     topk.py            TopK SAE baseline
