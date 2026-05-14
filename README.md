@@ -1,6 +1,6 @@
 # Bilinear Autoencoders
 
-Reference implementation accompanying the bilinear-autoencoder paper (anonymous NeurIPS submission). Same code fits any `(n, d)` tensor; [examples/](examples/) has MNIST and Tabula Sapiens scRNA notebooks.
+Reference implementation accompanying the bilinear-autoencoder paper (anonymous NeurIPS submission). Same code fits any `(n, d)` tensor; [examples/](examples/) has notebooks for images (MNIST) and scRNA (Tabula Sapiens).
 
 ## Quickstart
 
@@ -143,7 +143,7 @@ src/
   analysis/            manifold, spectrum, similarity, atlas
   cli/                 train, extract, dashboard, cluster, figure, collapse, record, refine
   figures/             paper figure modules
-examples/              MNIST + Tabula Sapiens notebooks
+examples/              images.ipynb + scrna.ipynb tutorial notebooks
 frontend/              SvelteKit dashboard
 tests/                 pytest
 artifacts/
