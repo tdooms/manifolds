@@ -1,11 +1,11 @@
 # Tutorials
 
-Two notebooks that walk through the bilinear-autoencoder idea from scratch on a familiar dataset and a real one.
+Two notebooks that build the bilinear-autoencoder idea from scratch — once on a familiar dataset, once on real biology.
 
-- [`images.ipynb`](images.ipynb) — MNIST. Start with PCA to set the baseline, then train a composite bilinear AE and read off per-latent receptive fields, manifold geometry, and sparsity.
-- [`scrna.ipynb`](scrna.ipynb) — PBMC3k single-cell RNA-seq (auto-downloaded by scanpy). Same arc — PCA first, then bilinear — with cell types as the ground-truth labels.
+- [`images.ipynb`](images.ipynb) — MNIST. PCA as the baseline; then a composite bilinear AE, with per-latent receptive fields, manifold geometry, and sparsity.
+- [`scrna.ipynb`](scrna.ipynb) — PBMC3k single-cell RNA-seq, auto-downloaded by scanpy. Same arc; cell types are the ground-truth labels.
 
-The story both notebooks tell, taken from [the paper](../artifacts/paper/) §3: linear atoms compose into another half-space and gain no expressivity; quadratic atoms compose into ellipsoids and hyperboloids, capturing manifolds a linear sparse autoencoder has to tile with many fragmented features. PCA gives a single global subspace; the bilinear AE gives 256 per-latent subspaces, each specialised to its own concept.
+The argument both run, after [the paper](../artifacts/paper/) §3: linear atoms compose into another half-space — same expressivity, just rotated. Quadratic atoms compose into ellipsoids and hyperboloids and capture manifolds a linear sparse autoencoder can only tile with fragments. PCA returns one global subspace; the bilinear AE returns `d_latent` per-latent subspaces, one per concept.
 
 ## Install
 
