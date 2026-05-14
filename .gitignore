@@ -17,6 +17,12 @@
 
 workspace/transient/
 
+# Scanpy / sklearn dataset caches downloaded by tutorial notebooks (path
+# depends on cwd at launch — covers both `cd tutorials && jupyter ...` and
+# `jupyter ... tutorials/` from repo root)
+/tutorials/data/
+/data/
+
 __pycache__/
 *.pyc
 
