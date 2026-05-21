@@ -25,7 +25,7 @@ from tqdm import tqdm
 
 from bae import WEIGHTS, Autoencoder
 from bae.aurora import Aurora
-from bae.cp_aurora import CPAurora, CPAuroraDiagonal, CPAuroraSym
+from bae.cp_aurora import CPAurora, CPAuroraDiagonal, CPAuroraSym, CPMuon
 from bae.utils import Activations, Sparsifier
 
 _HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")                            # required only when cfg.push_to_hub
@@ -71,44 +71,51 @@ def main(cfg: DictConfig) -> None:
     # Aurora = Muon + row-norm uniformisation; isotropic leverage is the right fit for
     # the density penalty (applied from step 0 without warmup).
     params = list(autoencoder.parameters())
-    cp_kinds = {"cpaurora", "cpaurora_diag", "cpaurora_sym"}
+    cp_kinds = {"cpaurora", "cpaurora_diag", "cpaurora_sym", "cpmuon"}
     if cfg.optimizer in cp_kinds and autoencoder.config.kind in ("composite", "quadratic"):
-        # CPAurora: Aurora's leverage-uniform polar step inside the CP storage
-        # pullback metric, on (left, right). The composition factor stays on
-        # Aurora to avoid dense polar fighting the sparsifier's sparse support
-        # during anneal. WD on (L, R_W) is 0 by default — factorwise WD on CP
-        # storage is not gauge-invariant; see cp_aurora.py docstring.
+        # CP-aware optimizers on (L, R_W) + Aurora on C. WD on (L, R_W) is 0 by
+        # default — factorwise WD on CP storage is not gauge-invariant; see
+        # cp_aurora.py docstring.
         #
-        # cpaurora_diag: diagonal-only ablation. Per-atom scale s = ‖C_·a‖‖R_a‖
-        # for L (symmetric for R), no off-diagonal Khatri-Rao rotation. Tests
-        # whether the dense (R×R) rank metric is load-bearing.
+        # cpmuon: plain Muon polar in the storage M-metric on (L, R_W), with
+        # per-step gauge canonicalisation (‖l_a‖ = ‖r_a‖ = 1, C absorbs scale).
+        # Aurora is redundant on (L, R_W) once gauge is fixed — the row-uniform
+        # invariant is enforced exactly by the rebalance. Aurora remains on C.
+        # ORDER MATTERS: aurora-on-C.step() must run BEFORE cpmuon.step() so
+        # the rebalance acts on post-step parameters.
         #
-        # cpaurora_sym: symmetric (quadratic-form) pullback. Matvec-based
-        # M_sym⁻¹ᐟ² via Chebyshev on the (R·d_m) operator (no precomputed R×R).
-        # ~2–3× cost over storage CPAurora; more faithful to what the bilinear
-        # activation actually sees.
+        # cpaurora / cpaurora_diag / cpaurora_sym: pre-gauge-fix variants kept
+        # as ablations. They use Aurora's row-uniform polar inside the same
+        # M-metric sandwich.
         L_p, R_p = autoencoder.left.weight, autoencoder.right.weight
         C_p = autoencoder.composition.weight
-        if cfg.optimizer == "cpaurora":
+        aux = Aurora([C_p], lr=cfg.muon_lr, weight_decay=cfg.muon_wd)
+        if cfg.optimizer == "cpmuon":
+            cp = CPMuon(L_p, R_p, context=C_p, c_optimizer=aux,
+                        lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
+                        eps_M_rel=cfg.cp_aurora_eps_M_rel)
+            optimizers = [aux, cp]                                              # aurora-on-C FIRST, then cpmuon
+        elif cfg.optimizer == "cpaurora":
             cp = CPAurora(L_p, R_p, context=C_p,
                           lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
                           eps_M_rel=cfg.cp_aurora_eps_M_rel,
                           pp_iterations=cfg.cp_aurora_pp_iterations,
                           pp_beta=cfg.cp_aurora_pp_beta)
+            optimizers = [cp, aux]
         elif cfg.optimizer == "cpaurora_sym":
             cp = CPAuroraSym(L_p, R_p, context=C_p,
                              lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
                              eps_M_rel=cfg.cp_aurora_eps_M_rel,
                              pp_iterations=cfg.cp_aurora_pp_iterations,
                              pp_beta=cfg.cp_aurora_pp_beta)
+            optimizers = [cp, aux]
         else:
             cp = CPAuroraDiagonal(L_p, R_p, context=C_p,
                                   lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
                                   eps_M_rel=cfg.cp_aurora_eps_M_rel,
                                   pp_iterations=cfg.cp_aurora_pp_iterations,
                                   pp_beta=cfg.cp_aurora_pp_beta)
-        aux = Aurora([C_p], lr=cfg.muon_lr, weight_decay=cfg.muon_wd)
-        optimizers = [cp, aux]
+            optimizers = [cp, aux]
     else:
         optimizers = [Aurora(params, lr=cfg.muon_lr, weight_decay=cfg.muon_wd)]
 

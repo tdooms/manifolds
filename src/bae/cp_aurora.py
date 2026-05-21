@@ -66,7 +66,7 @@ import torch
 from torch import Tensor
 from torch.optim.optimizer import Optimizer
 
-from bae.aurora import aurora_project
+from bae.aurora import aurora_project, polar
 
 CHEB_DEGREE = 5                # ~37% error at κ=100; matches Muon's polar slack band
 POWER_ITERS = 16
@@ -513,3 +513,154 @@ def _msqrt_apply_sym(g: Tensor, H_storage_ridged_bf: Tensor, G_C_bf: Tensor,
         y = y + coefs[n] * nxt
         prev, curr = curr, nxt
     return y.to(g.dtype)
+
+
+class CPMuon(Optimizer):
+    """Plain Muon polar step in the CP storage pullback metric, with per-step
+    gauge canonicalisation. The pullback metric is the same as :class:`CPAurora`
+    (verified fp64 in workspace/transient/verify_cp_muon.py):
+
+        H_L = (CᵀC) ⊙ (R_W R_Wᵀ)
+        H_R = (CᵀC) ⊙ (L Lᵀ)
+
+    Per step on each factor X ∈ {L, R_W}:
+
+        Y_X  = H_X⁻¹ᐟ² · upd_X         (Chebyshev whiten on rank axis)
+        U_X  = polar(Y_X)              (plain Newton-Schulz; no row-uniformisation)
+        ΔX   = H_X⁻¹ᐟ² · U_X
+        p   ← (1 − η·wd) · p  −  η · ΔX
+
+    Then **gauge canonicalisation** (exact reparameterisation — represented
+    dictionary `W = Σ_a C_·a · l_a r_aᵀ` unchanged):
+
+        ‖l_a‖, ‖r_a‖  →  1
+        C_·a          →  C_·a · ‖l_a‖_old · ‖r_a‖_old
+
+    Momentum buffers transform the same way as parameters:
+
+        buf_L_a /= ‖l_a‖_old   then radial component projected onto unit-row tangent
+        buf_R_a /= ‖r_a‖_old   then radial component projected onto unit-row tangent
+        c_optimizer.state[C]["momentum_buffer"]_·a  *=  ‖l_a‖ · ‖r_a‖
+
+    The C optimizer (Aurora on C) is passed at construction so CPMuon can
+    transform its momentum buffer. The training loop just calls `.step()`
+    on both optimizers; gauge canonicalisation is internal.
+
+    **Aurora is redundant on (L, R) once gauge is fixed.** Aurora's row-uniform
+    polar pushes towards uniform per-atom step magnitude; the gauge constraint
+    `‖l_a‖ = ‖r_a‖ = 1` is the exact statement of that invariant. Plain
+    `polar` in the M-metric, followed by exact rebalance, is the clean
+    formulation. C remains on Aurora (no analogous gauge on the d_ℓ axis).
+
+    Constraint: **`cpmuon.step()` must be called AFTER `aurora_on_C.step()`
+    in the training loop** — the rebalance acts on the post-step C, and we
+    can transform Aurora's already-updated momentum buffer to the new gauge.
+
+    Args:
+        L: bilinear-left factor (R, d_m).
+        R_W: bilinear-right factor (R, d_m).
+        context: composition.weight (d_ℓ, R). Not stepped by CPMuon — its
+            updates come from c_optimizer; CPMuon rescales it in the gauge fix.
+        c_optimizer: the Aurora optimizer on `context`. Its momentum buffer
+            for `context` is transformed alongside CPMuon's own buffers.
+        lr / weight_decay / momentum / nesterov: standard.
+        eps_M_rel: relative ridge `eps_M_rel · tr(M)/R` on each (R, R) block.
+    """
+
+    def __init__(
+        self, L: Tensor, R_W: Tensor, *, context: Tensor, c_optimizer: Optimizer,
+        lr: float = 0.03, weight_decay: float = 0.0,
+        momentum: float = 0.95, nesterov: bool = True,
+        eps_M_rel: float = 1e-2,
+    ) -> None:
+        assert L.ndim == 2
+        assert R_W.ndim == 2
+        assert context.ndim == 2
+        R = L.size(0)
+        assert R_W.size(0) == R
+        assert context.size(1) == R
+
+        super().__init__([L, R_W], {
+            "lr": lr, "weight_decay": weight_decay, "momentum": momentum,
+            "nesterov": nesterov, "eps_M_rel": eps_M_rel,
+        })
+        self.context = context
+        self.c_optimizer = c_optimizer
+
+    @torch.no_grad()
+    def step(self):                                                            # type: ignore[override]
+        for group in self.param_groups:
+            params = group["params"]
+            lr, wd = group["lr"], group["weight_decay"]
+            mu = group["momentum"]
+            nesterov = group["nesterov"]
+            eps_rel = group["eps_M_rel"]
+            L_p, R_p = params
+
+            if L_p.grad is None or R_p.grad is None:
+                raise RuntimeError(
+                    "CPMuon requires gradients on both (L, R_W). "
+                    f"Got L.grad={L_p.grad is not None}, R_W.grad={R_p.grad is not None}."
+                )
+
+            updates = []
+            for p in params:
+                state = self.state[p]
+                if "buf" not in state:
+                    state["buf"] = torch.zeros_like(p, memory_format=torch.preserve_format)
+                buf = state["buf"]
+                buf.lerp_(p.grad, 1 - mu)
+                update = p.grad.lerp(buf, mu) if nesterov else buf.clone()
+                updates.append(update)
+
+            # M-metric sandwich (same as CPAurora minus aurora_project → polar).
+            ctx_bf = self.context.bfloat16()
+            G_C = (ctx_bf.T @ ctx_bf).float()
+            L_bf_pre = L_p.bfloat16()
+            R_bf_pre = R_p.bfloat16()
+            for p, upd, other_bf in zip(params, updates, [R_bf_pre, L_bf_pre], strict=True):
+                G_other = (other_bf @ other_bf.T).float()
+                M_hat_bf, lam_max, ridge = _prepare_msqrt(G_C, G_other, eps_rel)
+                del G_other
+                coefs = _chebyshev_coefs(ridge, lam_max, M_hat_bf.device)
+
+                g = upd.T.contiguous()                                          # (d_m, R) — rank last
+                Y = _msqrt_apply(M_hat_bf, g, coefs)
+                U = polar(Y).to(g.dtype)                                        # plain polar; no row-uniformisation
+                direction = _msqrt_apply(M_hat_bf, U, coefs).T.contiguous()
+
+                direction *= max(1.0, direction.size(-2) / direction.size(-1)) ** 0.5
+                p.mul_(1 - lr * wd).add_(direction, alpha=-lr)
+
+            # Gauge canonicalisation (after both factors stepped).
+            self._rebalance(L_p, R_p)
+
+    @torch.no_grad()
+    def _rebalance(self, L_p: Tensor, R_p: Tensor) -> None:
+        """Set ‖l_a‖ = ‖r_a‖ = 1; absorb the scale into C_·a. Transform own
+        momentum buffers and Aurora-on-C's momentum_buffer to the new gauge.
+
+        Caller must ensure both optimizers have completed their step at the
+        original gauge before calling — otherwise grad and parameter are at
+        different gauges. The training loop orders aurora-on-C.step() BEFORE
+        cpmuon.step(), and this rebalance is the last operation in
+        cpmuon.step().
+        """
+        lnorm = L_p.norm(dim=1).clamp_min(EPS)                                  # (R,)
+        rnorm = R_p.norm(dim=1).clamp_min(EPS)
+        L_p.div_(lnorm.unsqueeze(1))
+        R_p.div_(rnorm.unsqueeze(1))
+        self.context.mul_((lnorm * rnorm).unsqueeze(0))                         # context (d_ℓ, R) — broadcast over d_ℓ
+        for p, n in ((L_p, lnorm), (R_p, rnorm)):
+            buf = self.state[p].get("buf")
+            if buf is not None:
+                buf.div_(n.unsqueeze(1))
+                # Strip radial component on the new unit-row tangent space.
+                # Without this, momentum's radial part decays on every rebalance,
+                # wasting buf capacity in directions the next normalisation
+                # will immediately erase.
+                buf.sub_((buf * p).sum(dim=1, keepdim=True) * p)
+        c_state = self.c_optimizer.state.get(self.context, {})
+        c_buf = c_state.get("momentum_buffer")
+        if c_buf is not None:
+            c_buf.mul_((lnorm * rnorm).unsqueeze(0))

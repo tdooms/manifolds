@@ -41,6 +41,9 @@ seed: 0                    # streaming dataset shuffle + cache shuffle buffer
 # Khatri-Rao coupling is load-bearing.
 # `cpaurora_sym` = symmetric (quadratic-form) pullback metric, matvec-based
 # Chebyshev on the full (R·d_m) operator. ~2–3× cost over `cpaurora`.
+# `cpmuon` = plain Muon polar in the storage M-metric, with per-step
+# gauge canonicalisation (‖l_a‖ = ‖r_a‖ = 1, C absorbs the scale).
+# Aurora-on-(L,R) is redundant once gauge is fixed; only C stays on Aurora.
 optimizer: aurora
 cp_aurora_eps_M_rel: 1.0e-2     # relative ridge on the (R, R) block metric, with hard floor 1e-6
 cp_aurora_pp_iterations: 2      # Aurora projection iterations (Tilde canonical: 2)
