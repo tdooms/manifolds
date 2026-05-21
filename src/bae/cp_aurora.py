@@ -63,10 +63,37 @@ state because the Khatri-Rao Gram spectrum varies with both.
 import math
 
 import torch
-from torch import Tensor
+from torch import Tensor, nn
+from torch.nn.utils import parametrize
 from torch.optim.optimizer import Optimizer
 
 from bae.aurora import aurora_project, polar
+
+
+def _c_masked(c_module: nn.Module) -> Tensor:
+    """Read the composition weight in a parametrize-aware way.
+
+    The :class:`~bae.utils.sparsifier.Sparsifier` registers
+    ``torch.nn.utils.parametrize`` on ``composition.weight``, replacing it with
+    a computed accessor ``mask * original``. Aurora's polar updates to the
+    underlying ``original`` parameter are dense and accumulate "phantom mass"
+    at masked positions — these don't reach the loss (mask zeros them on
+    forward) but corrupt ``CᵀC`` for any downstream optimizer that reads
+    ``original`` directly. Always read through the accessor: ``c_module.weight``
+    triggers parametrize and returns the masked tensor, regardless of whether
+    parametrize is registered (pre-Sparsifier) or not.
+    """
+    return c_module.weight
+
+
+def _c_param(c_module: nn.Module) -> Tensor:
+    """The underlying parameter object — for in-place mutation only (gauge
+    rebalance). After parametrize is registered, this is at
+    ``c_module.parametrizations.weight.original``; before, it's
+    ``c_module.weight`` directly."""
+    if parametrize.is_parametrized(c_module, "weight"):
+        return c_module.parametrizations.weight.original
+    return c_module.weight
 
 CHEB_DEGREE = 5                # ~37% error at κ=100; matches Muon's polar slack band
 POWER_ITERS = 16
@@ -155,7 +182,11 @@ class CPAurora(Optimizer):
     Args:
         L: the bilinear-left factor (a registered Parameter).
         R_W: the bilinear-right factor (a registered Parameter).
-        context: the composition.weight tensor; not updated, only its Gram is read.
+        c_module: the composition module (typically ``ae.composition``). Its
+            ``.weight`` accessor is read each step for the Gram ``CᵀC`` — and
+            this MUST be the parametrize-aware masked accessor, not a captured
+            tensor reference, to avoid phantom-mass corruption from Aurora's
+            dense polar updates on the underlying parameter (see ``_c_masked``).
         lr: learning rate (matches Aurora's typical value).
         weight_decay: decoupled WD on (L, R_W). **Default 0** — factorwise WD
             on CP storage is not gauge-invariant; turn back on only after the
@@ -170,7 +201,7 @@ class CPAurora(Optimizer):
     """
 
     def __init__(
-        self, L: Tensor, R_W: Tensor, *, context: Tensor,
+        self, L: Tensor, R_W: Tensor, *, c_module: nn.Module,
         lr: float = 0.03, weight_decay: float = 0.0,
         momentum: float = 0.95, nesterov: bool = True,
         eps_M_rel: float = 1e-2,
@@ -178,17 +209,16 @@ class CPAurora(Optimizer):
     ) -> None:
         assert L.ndim == 2
         assert R_W.ndim == 2
-        assert context.ndim == 2
         R = L.size(0)
         assert R_W.size(0) == R, f"L, R_W rank mismatch: L={tuple(L.size())}, R_W={tuple(R_W.size())}"
-        assert context.size(1) == R, f"context (C) rank mismatch: {tuple(context.size())}, R={R}"
+        assert c_module.weight.size(1) == R, f"c_module (C) rank mismatch: {tuple(c_module.weight.size())}, R={R}"
 
         super().__init__([L, R_W], {
             "lr": lr, "weight_decay": weight_decay, "momentum": momentum,
             "nesterov": nesterov, "eps_M_rel": eps_M_rel,
             "pp_iterations": pp_iterations, "pp_beta": pp_beta,
         })
-        self.context = context                                                 # read fresh each step
+        self.c_module = c_module                                               # masked read via .weight each step
 
     @torch.no_grad()
     def step(self):                                                            # type: ignore[override]
@@ -223,12 +253,14 @@ class CPAurora(Optimizer):
                 update = p.grad.lerp(buf, mu) if nesterov else buf.clone()
                 updates.append(update)
 
-            # Context Gram (needed for both factor updates).
+            # Context Gram (needed for both factor updates). Read MASKED C via
+            # the parametrize-aware accessor — using the bare parameter accumulates
+            # Aurora's polar-update phantom mass at masked positions and silently
+            # corrupts the M-metric (see _c_masked).
             # NOTE: bf16 input @ bf16 input → fp32 accumulator on Tensor Cores, but the
             # result we cast back via `.float()` carries bf16 input precision (~2⁻⁸).
-            # Not a true fp32 Gram; adequate for the Chebyshev approximation slack. If
-            # CPAurora ever needs higher precision Grams, do the GEMM in tf32 here.
-            ctx_bf = self.context.bfloat16()
+            # Not a true fp32 Gram; adequate for the Chebyshev approximation slack.
+            ctx_bf = _c_masked(self.c_module).bfloat16()
             G_C = (ctx_bf.T @ ctx_bf).float()                                  # (R, R), 1 GB at R=16k
 
             # Compute per-factor Grams ONE AT A TIME to keep memory peak low.
@@ -293,7 +325,7 @@ class CPAuroraDiagonal(Optimizer):
     """
 
     def __init__(
-        self, L: Tensor, R_W: Tensor, *, context: Tensor,
+        self, L: Tensor, R_W: Tensor, *, c_module: nn.Module,
         lr: float = 0.03, weight_decay: float = 0.0,
         momentum: float = 0.95, nesterov: bool = True,
         eps_M_rel: float = 1e-2,
@@ -301,17 +333,16 @@ class CPAuroraDiagonal(Optimizer):
     ) -> None:
         assert L.ndim == 2
         assert R_W.ndim == 2
-        assert context.ndim == 2
         R = L.size(0)
         assert R_W.size(0) == R
-        assert context.size(1) == R
+        assert c_module.weight.size(1) == R
 
         super().__init__([L, R_W], {
             "lr": lr, "weight_decay": weight_decay, "momentum": momentum,
             "nesterov": nesterov, "eps_M_rel": eps_M_rel,
             "pp_iterations": pp_iterations, "pp_beta": pp_beta,
         })
-        self.context = context
+        self.c_module = c_module
 
     @torch.no_grad()
     def step(self):                                                            # type: ignore[override]
@@ -341,7 +372,7 @@ class CPAuroraDiagonal(Optimizer):
                 updates.append(update)
 
             # Diagonal H blocks. Rank axis is columns for C, rows for L, R_W.
-            c_sq = self.context.float().pow(2).sum(dim=0)                       # (R,) — ‖C_·a‖²
+            c_sq = _c_masked(self.c_module).float().pow(2).sum(dim=0)            # (R,) — ‖C_·a‖² (masked)
             l_sq = L_p.float().pow(2).sum(dim=1)
             r_sq = R_p.float().pow(2).sum(dim=1)
 
@@ -400,7 +431,7 @@ class CPAuroraSym(Optimizer):
     """
 
     def __init__(
-        self, L: Tensor, R_W: Tensor, *, context: Tensor,
+        self, L: Tensor, R_W: Tensor, *, c_module: nn.Module,
         lr: float = 0.03, weight_decay: float = 0.0,
         momentum: float = 0.95, nesterov: bool = True,
         eps_M_rel: float = 1e-2,
@@ -408,17 +439,16 @@ class CPAuroraSym(Optimizer):
     ) -> None:
         assert L.ndim == 2
         assert R_W.ndim == 2
-        assert context.ndim == 2
         R = L.size(0)
         assert R_W.size(0) == R
-        assert context.size(1) == R
+        assert c_module.weight.size(1) == R
 
         super().__init__([L, R_W], {
             "lr": lr, "weight_decay": weight_decay, "momentum": momentum,
             "nesterov": nesterov, "eps_M_rel": eps_M_rel,
             "pp_iterations": pp_iterations, "pp_beta": pp_beta,
         })
-        self.context = context
+        self.c_module = c_module
 
     @torch.no_grad()
     def step(self):                                                            # type: ignore[override]
@@ -447,8 +477,9 @@ class CPAuroraSym(Optimizer):
                 update = p.grad.lerp(buf, mu) if nesterov else buf.clone()
                 updates.append(update)
 
-            # Read context Gram once (used by both L and R updates).
-            C_bf = self.context.bfloat16()
+            # Read context Gram once (used by both L and R updates). Masked C
+            # via parametrize-aware accessor; see _c_masked docstring.
+            C_bf = _c_masked(self.c_module).bfloat16()
             G_C_bf = (C_bf.T @ C_bf)                                            # (R, R) bf16
 
             # bf16 copies of L, R_W at the pre-step values — batch semantics.
@@ -568,23 +599,22 @@ class CPMuon(Optimizer):
     """
 
     def __init__(
-        self, L: Tensor, R_W: Tensor, *, context: Tensor, c_optimizer: Optimizer,
+        self, L: Tensor, R_W: Tensor, *, c_module: nn.Module, c_optimizer: Optimizer,
         lr: float = 0.03, weight_decay: float = 0.0,
         momentum: float = 0.95, nesterov: bool = True,
         eps_M_rel: float = 1e-2,
     ) -> None:
         assert L.ndim == 2
         assert R_W.ndim == 2
-        assert context.ndim == 2
         R = L.size(0)
         assert R_W.size(0) == R
-        assert context.size(1) == R
+        assert c_module.weight.size(1) == R
 
         super().__init__([L, R_W], {
             "lr": lr, "weight_decay": weight_decay, "momentum": momentum,
             "nesterov": nesterov, "eps_M_rel": eps_M_rel,
         })
-        self.context = context
+        self.c_module = c_module
         self.c_optimizer = c_optimizer
 
     @torch.no_grad()
@@ -613,8 +643,12 @@ class CPMuon(Optimizer):
                 update = p.grad.lerp(buf, mu) if nesterov else buf.clone()
                 updates.append(update)
 
-            # M-metric sandwich (same as CPAurora minus aurora_project → polar).
-            ctx_bf = self.context.bfloat16()
+            # M-metric sandwich. CRITICAL: read MASKED C, not the underlying
+            # parameter — Aurora's polar updates accumulate dense phantom mass
+            # at masked positions of `original`, which corrupts CᵀC and the
+            # M-metric. The gauge fix (‖l_a‖=‖r_a‖=1) makes H_L ≈ G_C alone,
+            # so the corruption is fully exposed. See _c_masked.
+            ctx_bf = _c_masked(self.c_module).bfloat16()
             G_C = (ctx_bf.T @ ctx_bf).float()
             L_bf_pre = L_p.bfloat16()
             R_bf_pre = R_p.bfloat16()
@@ -648,19 +682,23 @@ class CPMuon(Optimizer):
         """
         lnorm = L_p.norm(dim=1).clamp_min(EPS)                                  # (R,)
         rnorm = R_p.norm(dim=1).clamp_min(EPS)
+        c_scale = (lnorm * rnorm).unsqueeze(0)                                  # (1, R) — broadcasts over d_ℓ
         L_p.div_(lnorm.unsqueeze(1))
         R_p.div_(rnorm.unsqueeze(1))
-        self.context.mul_((lnorm * rnorm).unsqueeze(0))                         # context (d_ℓ, R) — broadcast over d_ℓ
+        # Mutate the underlying parameter (resolves to `original` when parametrized).
+        # Phantom mass at masked positions is rescaled too — harmless: mask zeros it
+        # on forward, and downstream M-metric reads go through `_c_masked`.
+        c_param = _c_param(self.c_module)
+        c_param.mul_(c_scale)
         for p, n in ((L_p, lnorm), (R_p, rnorm)):
             buf = self.state[p].get("buf")
             if buf is not None:
                 buf.div_(n.unsqueeze(1))
-                # Strip radial component on the new unit-row tangent space.
-                # Without this, momentum's radial part decays on every rebalance,
-                # wasting buf capacity in directions the next normalisation
-                # will immediately erase.
+                # Strip radial component on the new unit-row tangent space — the
+                # "grow this atom" signal is carried by C's gradient, not L's buf;
+                # the radial residual would just be erased by the next rebalance.
                 buf.sub_((buf * p).sum(dim=1, keepdim=True) * p)
-        c_state = self.c_optimizer.state.get(self.context, {})
+        c_state = self.c_optimizer.state.get(c_param, {})
         c_buf = c_state.get("momentum_buffer")
         if c_buf is not None:
-            c_buf.mul_((lnorm * rnorm).unsqueeze(0))
+            c_buf.mul_(c_scale)

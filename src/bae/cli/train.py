@@ -88,29 +88,29 @@ def main(cfg: DictConfig) -> None:
         # as ablations. They use Aurora's row-uniform polar inside the same
         # M-metric sandwich.
         L_p, R_p = autoencoder.left.weight, autoencoder.right.weight
-        C_p = autoencoder.composition.weight
-        aux = Aurora([C_p], lr=cfg.muon_lr, weight_decay=cfg.muon_wd)
+        c_mod = autoencoder.composition
+        aux = Aurora([c_mod.weight], lr=cfg.muon_lr, weight_decay=cfg.muon_wd)
         if cfg.optimizer == "cpmuon":
-            cp = CPMuon(L_p, R_p, context=C_p, c_optimizer=aux,
+            cp = CPMuon(L_p, R_p, c_module=c_mod, c_optimizer=aux,
                         lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
                         eps_M_rel=cfg.cp_aurora_eps_M_rel)
             optimizers = [aux, cp]                                              # aurora-on-C FIRST, then cpmuon
         elif cfg.optimizer == "cpaurora":
-            cp = CPAurora(L_p, R_p, context=C_p,
+            cp = CPAurora(L_p, R_p, c_module=c_mod,
                           lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
                           eps_M_rel=cfg.cp_aurora_eps_M_rel,
                           pp_iterations=cfg.cp_aurora_pp_iterations,
                           pp_beta=cfg.cp_aurora_pp_beta)
             optimizers = [cp, aux]
         elif cfg.optimizer == "cpaurora_sym":
-            cp = CPAuroraSym(L_p, R_p, context=C_p,
+            cp = CPAuroraSym(L_p, R_p, c_module=c_mod,
                              lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
                              eps_M_rel=cfg.cp_aurora_eps_M_rel,
                              pp_iterations=cfg.cp_aurora_pp_iterations,
                              pp_beta=cfg.cp_aurora_pp_beta)
             optimizers = [cp, aux]
         else:
-            cp = CPAuroraDiagonal(L_p, R_p, context=C_p,
+            cp = CPAuroraDiagonal(L_p, R_p, c_module=c_mod,
                                   lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
                                   eps_M_rel=cfg.cp_aurora_eps_M_rel,
                                   pp_iterations=cfg.cp_aurora_pp_iterations,
