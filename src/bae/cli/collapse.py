@@ -1,6 +1,6 @@
 """Diagnose neuron collapse on a trained autoencoder via Aurora-style leverage scores.
 
-    uv run collapse artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-h3e-1
+    uv run collapse artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-a3e-1
 
 Reads the AE checkpoint and the existing dashboard ``index.feather`` (per-latent
 ``density``, ``importance``, ``support``); computes Aurora row leverage

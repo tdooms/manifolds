@@ -1,6 +1,6 @@
 """Bake the dashboard atlas for one autoencoder. One command, one path.
 
-    uv run dashboard artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-h3e-1
+    uv run dashboard artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-a3e-1
     uv run dashboard <weights> sample                     # atlas only, no Claude
     uv run dashboard <weights> describe                   # full Claude labels (existing atlas)
     uv run dashboard <weights> sample describe repoint    # everything, explicit

@@ -53,7 +53,7 @@ for L in 0 2 4 6 8 10 12 14 16 18 20 22; do
 done
 ```
 
-Saves to `artifacts/weights/qwen3.5-0.8b-l<NN>-mlp/<kind>-x16-b8-h3e-1-lsweep` (Composite) / `atomic-x8-h3e-1-lsweep` / `baseline-x8-k32-h0-lsweep` and mirrors to `production/` under the same parent.
+Saves to `artifacts/weights/qwen3.5-0.8b-l<NN>-mlp/<kind>-x16-b8-a3e-1-lsweep` (Composite) / `atomic-x8-a3e-1-lsweep` / `baseline-x8-k32-a0-lsweep` and mirrors to `production/` under the same parent.
 
 ### Pareto + similarity figures ([src/bae/figures/pareto.py](../../src/bae/figures/pareto.py), [src/bae/figures/similarity.py](../../src/bae/figures/similarity.py))
 
@@ -102,7 +102,7 @@ Currently archived:
 
 | Path | Run | MSE | Notes |
 | --- | --- | --- | --- |
-| `artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-h3e-1/` | 8192 steps × batch=64, alpha=0.3, support=0.001 | 0.352 | Production baseline. |
+| `artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-a3e-1/` | 8192 steps × batch=64, alpha=0.3, support=0.001 | 0.352 | Production baseline. |
 
 Long-form run with the density penalty:
 
