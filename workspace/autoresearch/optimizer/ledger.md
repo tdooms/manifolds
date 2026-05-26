@@ -148,6 +148,111 @@ representative).
 
 **Linked attempts**: —
 
+### Phase-0.5 seeds (post-critique ideation)
+
+A second pass after the user's "these seem mid, not at all math-inspired"
+critique. The original L-001..L-005 catalogued the *blockers* surfaced by
+prior experiments; these L-006..L-009 catalogue exploitable *symmetries*
+of the BAE the current optimisers don't see.
+
+## L-2026-05-27-006: Antipodal symmetry of the loss; odd-in-x gradient is noise
+
+**Observed**: `xxᵀ = (-x)(-x)ᵀ`. The reconstruction target is even in
+x, hence the loss `‖xxᵀ - Σ_k h_k B_k‖²_F` is even in x. The gradient
+`∇_θ loss(x)` decomposes into an even-in-x component (the signal —
+contributes to learning the dictionary atoms in expectation) and an
+odd-in-x component (orthogonal to the loss surface in expectation,
+pure gradient noise).
+
+**Context**: structural — derives directly from the target being a
+symmetric outer product. Same identity makes the model ignore sign:
+`f(x)` and `f(-x)` produce the same represented form (the model is
+sign-blind).
+
+**Why it might matter**: Aurora computes one gradient at x and uses
+the whole vector — including the odd component. The variance of the
+per-step update has an unnecessary contribution from this odd noise.
+Averaging gradients at `(x, -x)` is the *projection onto the
+signal subspace* — exact in expectation, cheap in compute (one extra
+forward+backward per batch).
+
+**Status**: unexploited
+
+**Linked attempts**: —
+
+## L-2026-05-27-007: Gauge fibre is a direction Aurora moves along without effect
+
+**Observed**: L-001 says `(L_j, R_j) → (s·L_j, R_j/s)` is a symmetry.
+At any point `(L, R)`, the *infinitesimal* gauge direction is
+`(L_j, -R_j)` (the generator of the `s = e^t` flow). Aurora's polar
+step on (L, R) does not project out this direction; the (L, R)
+update has a component along `(L_j, -R_j)` that, by L-001, does
+zero work on the represented form B_j.
+
+**Context**: structural; one-line derivation from L-001. Distinct
+from L-005 (which says hard-fixing the gauge across optimizer
+steps is bad): this is a *per-step instantaneous projection*, not a
+constraint across steps.
+
+**Why it might matter**: the gauge-fibre component is wasted per-
+step gradient magnitude. Projecting it out before applying the polar
+LMO recovers exactly that magnitude as signal-direction motion.
+Closed form: `α_j = (g_L · L_j - g_R · R_j) / (‖L_j‖² + ‖R_j‖²)`,
+then `g_L ← g_L - α_j · L_j`, `g_R ← g_R + α_j · R_j`. One inner
+product per atom, ~5 LOC inside `aurora()`.
+
+**Status**: unexploited
+
+**Linked attempts**: —
+
+## L-2026-05-27-008: Analytic atom Gram `K_kk = ‖B_k‖²_F` is closed-form atom importance
+
+**Observed**: `K = Cᵀ(LLᵀ ⊙ RRᵀ)C` is the model's own analytic
+kernel (vision-tensor-algorithms, five-matmul polarisation). Its
+diagonal `K_kk = ‖B_k‖²_F` is the closed-form per-atom magnitude
+— no empirical Gram, no per-element state, no running statistics.
+
+**Context**: structural; identity from `vision-tensor-algorithms`
+"the kernel trick" section. The K diagonal is already trivially
+computable in any forward pass (`(C @ ((L @ L.T) * (R @ R.T)) @ C.T).diag()`),
+but no current optimizer reads it.
+
+**Why it might matter**: per-atom learning rate
+`η_k = η · K_kk^{-α}` with α ∈ [0, 1/2] is a natural-gradient-
+flavoured preconditioner that uses only the model's own structure
+— satisfies the framework's "no empirical Gram" invariant. α=0
+recovers plain Aurora; α=1/2 is the natural Riemannian scale on
+the atom orbit volume.
+
+**Status**: unexploited
+
+**Linked attempts**: —
+
+## L-2026-05-27-009: k-permutation symmetry creates landscape plateaus
+
+**Observed**: the loss `‖xxᵀ - Σ_k h_k B_k‖²_F` is invariant under
+any permutation `π` of the k index (with corresponding permutation
+of C-rows and h-entries). The dictionary atoms come from a *set*,
+not a sequence.
+
+**Context**: structural; group-theoretic.
+
+**Why it might matter**: the loss landscape has `d_latent!` equivalent
+basins related by permutation. Saddle points connect them; gradient
+flow can spend time navigating between basins. Random initialisation
+breaks the symmetry but does so *non-uniformly* — different atoms
+get different initial gradients per seed, so seed-to-seed variance
+includes the contribution of which atom gets "the easy direction"
+first. An optimizer that respects k-permutation equivariance (every
+operation commutes with permutation of k) would have lower seed-to-
+seed variance and might avoid the saddle navigation.
+
+**Status**: unexploited (every existing optimizer happens to be
+k-equivariant in its update rule, but the *initialisation* breaks
+it; the saddle navigation cost is real)
+
+**Linked attempts**: —
+
 ### Round-by-round entries
 
 (empty; populated by the curator role per round)
