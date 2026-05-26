@@ -250,6 +250,28 @@ nine pass.
 
 ## Operating procedure
 
+### Per-round workflow
+
+```text
+1. Pick a proposal from proposals.md (or have a fresh ideator generate one
+   anchored on a ledger entry).
+2. Skeptic pass: dispatch a fresh `doubter` subagent with the 9-item
+   checklist from this file's "Skeptic's checklist" section as the eval
+   criteria. Verdict APPROVE → continue. REVISE → fix the proposal and
+   re-check. REJECT → drop.
+3. Runner: `uv run python workspace/autoresearch/optimizer/orchestrator.py
+   <round_id> <proposal_id>`. The orchestrator handles run.sh invocation +
+   JSON parsing + attempts.md row + experiment-log skeleton.
+4. Curator pass: dispatch a fresh `gardener` subagent with the new
+   attempts.md row + the new experiment log + current ledger.md. Ask it
+   to update the ledger (new entries, or status changes on existing).
+5. Repeat. Termination criteria below.
+```
+
+The orchestrator (step 3) is the only deterministic piece. Steps 1, 2,
+4 are agent dispatches in your main Claude session — keep them
+human-in-the-loop until the workflow proves out.
+
 ### Role → subagent map
 
 The four inner-loop roles map to the existing palace agents. Each
