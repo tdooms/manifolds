@@ -1,0 +1,30 @@
+# Runs on every `git commit`. Set up with: `uv run pre-commit install`.
+# Mirrors the CI checks so failures surface locally first.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.12
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+        stages: [manual]   # only run on demand; project isn't formatter-managed
+
+  - repo: https://github.com/RobertCraigie/pyright-python
+    rev: v1.1.391
+    hooks:
+      - id: pyright
+        # Pyright reads `[tool.pyright]` from pyproject.toml.
+        # Pinned to the project venv so the same torch/jaxtyping versions
+        # see the source — not a fresh isolated env that won't resolve them.
+        language: system
+        entry: uv run --no-sync pyright
+
+  - repo: local
+    hooks:
+      - id: pytest-fast
+        name: pytest (fast suite)
+        entry: uv run --no-sync pytest -x -q
+        language: system
+        pass_filenames: false
+        # only re-run pytest when *.py changes — avoids triggering on doc-only edits
+        types: [python]

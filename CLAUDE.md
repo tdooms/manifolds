@@ -7,13 +7,13 @@ receptive-field geometries (slab, ellipsoid, hyperboloid) they unlock.
 ## Where to look in the mind palace
 
 - **Project-specific facts + recipe**:
-  `~/.claude/skills/bilinear-autoencoders/` (folds in Hydra multirun,
+  `~/.claude/skills/room-bilinear-autoencoders/` (folds in Hydra multirun,
   wandb project=bae, README-as-source-of-truth, the
   `extract_steps_buffer`, `pad_token_fallback`, Arrow IPC in-place-write
   hazard, Muon defaults)
-- **The framework**: `~/.claude/skills/compositional-interpretability/`
-- **The architectures**: `~/.claude/skills/tensor-models/`
-- **The math machinery**: `~/.claude/skills/tensor-algorithms/`
+- **The framework**: `~/.claude/skills/vision-compositional-interpretability/`
+- **The architectures**: `~/.claude/skills/vision-tensor-models/`
+- **The math machinery**: `~/.claude/skills/vision-tensor-algorithms/`
 
 Universal principles + coding conventions live in `~/.claude/CLAUDE.md`.
 

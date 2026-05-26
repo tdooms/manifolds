@@ -4,6 +4,7 @@
 /_checkpoints
 /_logs
 /_weights
+/data
 /uv.lock
 /test-results
 
