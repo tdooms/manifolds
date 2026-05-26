@@ -127,8 +127,16 @@ class Autoencoder(nn.Module):
         reg = self.config.alpha * d.pow(2).mean()
         return mse + reg, {"mse": mse, "density": d.mean()}
 
+    # Legacy `kind` aliases for on-disk configs predating the bae rename. Each entry is
+    # documented in CHANGELOG.md under the renames that landed in the same release.
+    _kind_aliases: ClassVar[dict[str, str]] = {"topk": "baseline"}
+    # Legacy Config fields moved to a sibling source.json (or dropped entirely). Filtered
+    # from on-disk config.json so pre-bae checkpoints stay loadable.
+    _legacy_config_fields: ClassVar[frozenset[str]] = frozenset({"layer", "hook", "model_name"})
+
     @staticmethod
     def from_config(kind: str, **kw):
+        kind = Autoencoder._kind_aliases.get(kind, kind)
         return Autoencoder._subclasses[kind](Config(kind=kind, **kw))
 
     @staticmethod
@@ -136,7 +144,10 @@ class Autoencoder(nn.Module):
         """Load from a local folder containing ``config.json`` + ``model.safetensors``.
         Use :meth:`from_hub` for the HuggingFace Hub round-trip."""
         folder = pathlib.Path(folder)
-        ae = Autoencoder.from_config(**json.loads((folder / "config.json").read_text()))
+        data = json.loads((folder / "config.json").read_text())
+        for legacy in Autoencoder._legacy_config_fields & data.keys():
+            data.pop(legacy)                               # LM provenance moved to source.json
+        ae = Autoencoder.from_config(**data)
         ae.load_state_dict(load_file(str(folder / "model.safetensors")), strict=True)
         return ae
 

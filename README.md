@@ -77,18 +77,19 @@ token_id = seqs[seq_idx[0], pos[0]]
 
 ## Autoencoders
 
-Bias-free, `(n, d_model)` flat input. Bilinear forward `f = (Lx) ⊙ (Rx)`; loss is per-token NMSE — bilinear AEs against `xxᵀ` (`/ ‖x‖⁴`), TopK against `x` (`/ ‖x‖²`). Both land in `[0, 1]`.
+Bias-free, `(n, d_model)` flat input. Bilinear forward `f = (Lx) ⊙ (Rx)`; loss is per-token NMSE — bilinear AEs against `xxᵀ` (`/ ‖x‖⁴`), `Baseline` against `x` (`/ ‖x‖²`). Both land in `[0, 1]`.
 
-| Kind | Class | Has `D`? | Sparsifier | Notes |
+| Kind | Class | Has `C`? | Sparsifier | Notes |
 | --- | --- | --- | --- | --- |
 | `atomic` | `Primitive` | no | n/a | bilinear product is the latent |
-| `composite` | `Composite` | yes | on (`nnz=0.001`) | masked `D` at train time |
+| `composite` | `Composite` | yes | on (`support=0.001`) | masked `C` at train time |
 | `quadratic` | `Quadratic(Composite)` | yes | off | subclass overrides `sparsify → []`; save name omits `-b{bot}-` |
-| `topk` | `TopK` | no | n/a | top-k inside encoder; baseline SAE |
+| `symcomposite`, `symcentercomposite`, `symtr0composite` | `Symmetric*Composite` | yes | on | Composite in the symmetric / centered / traceless-symmetric quadratic quotient |
+| `baseline` | `Baseline` | no | n/a | linear top-k SAE; vector reconstruction |
 
-Each class implements `encode(x) → latent` + `reconstruction(latent, x) → (recon_sq, cross, target)`. The parent owns the loss assembly and Hoyer regularizer; the triple unifies bilinear (target = ‖x‖⁴) with vector-recon TopK (target = ‖x‖²) under a single `loss_fn`.
+Each class implements `encode(x) → latent` + `reconstruction(latent, x) → (recon_sq, cross, target)`. The parent owns the loss assembly and the density penalty; the triple unifies bilinear (target = ‖x‖⁴) with vector-recon `Baseline` (target = ‖x‖²) under a single `loss_fn`.
 
-`Config` carries arch + training only (`kind`, `d_model`, `d_latent`, `d_hidden`, `hoyer`, `k`, `tiles`, `penalty`, `tags`). LM provenance — `model_name`, `layer`, `hook` — sits in a sibling `source.json` written next to `config.json`.
+`Config` carries arch + training only (`kind`, `d_model`, `d_latent`, `d_hidden`, `alpha`, `k`, `tiles`, `tags`). LM provenance — `model_name`, `layer`, `hook` — sits in a sibling `source.json` written next to `config.json`.
 
 ## Analysis
 

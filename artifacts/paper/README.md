@@ -20,7 +20,7 @@ Re-rendering after a palette / layout edit doesn't need a re-`prepare`; only mat
 
 ## Paper experiments
 
-All at Qwen3.5-0.8B unless noted, `steps=1024`, `data.batch_size=32`, default `penalty=0.1` and `nnz=0.001` from the yaml. Each 1024-step run is ~15 min on a 4080. **Always train via Hydra (multirun where possible)** and pass `project=bae` so the run logs to wandb. Hydra can't zero-pad `${layer}` into the activations path, so the outer bash loop does it.
+All at Qwen3.5-0.8B unless noted, `steps=1024`, `data.batch_size=32`, default `autoencoder.alpha=0.3` (density penalty) and `sparsifier.support=0.001` from the yaml. Each 1024-step run is ~15 min on a 4080. **Always train via Hydra (multirun where possible)** and pass `project=bae` so the run logs to wandb. Hydra can't zero-pad `${layer}` into the activations path, so the outer bash loop does it.
 
 ### Activation caches
 
@@ -102,17 +102,17 @@ Currently archived:
 
 | Path | Run | MSE | Notes |
 | --- | --- | --- | --- |
-| `artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-h3e-1/` | 8192 steps × batch=64, alpha=0.3, nnz=0.001 | 0.352 | Production baseline. |
+| `artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-h3e-1/` | 8192 steps × batch=64, alpha=0.3, support=0.001 | 0.352 | Production baseline. |
 
-Long-form run with the closed-form decorrelation penalty:
+Long-form run with the density penalty:
 
 ```bash
 uv run train \
   activations=data/activations/qwen3.5-0.8b-l18-mlp \
   autoencoder.kind=composite \
   autoencoder.d_hidden=16384 autoencoder.d_latent=8192 \
-  autoencoder.alpha=0.3 autoencoder.penalty=0.1 \
-  sparsifier.nnz=0.001 \
+  autoencoder.alpha=0.3 \
+  sparsifier.support=0.001 \
   data.batch_size=64 steps=8192 \
   project=bae promote=true
 ```

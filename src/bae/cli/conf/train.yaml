@@ -6,9 +6,10 @@ layer: 18
 hook: mlp                 # 'layer' (residual stream input) or 'mlp' (mlp input)
 
 # Path to a pre-extracted disk cache. Required — extract first via `uv run extract`
-# (text) or `uv run extract-vision` (vision). The cache's manifest must match
-# model_name / layer / hook / data.sequence_length / data.name / data.subset, or
-# train aborts. Hydra MISSING (???) means train fails loudly at config resolve.
+# (text); vision extraction lives in tutorials/dinov3.ipynb until it goes mainline.
+# The cache's manifest must match model_name / layer / hook / data.sequence_length /
+# data.name / data.subset, or train aborts. Hydra MISSING (???) means train fails
+# loudly at config resolve.
 activations: ???
 
 autoencoder:
