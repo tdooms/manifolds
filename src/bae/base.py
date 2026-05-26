@@ -145,8 +145,10 @@ class Autoencoder(nn.Module):
         Use :meth:`from_hub` for the HuggingFace Hub round-trip."""
         folder = pathlib.Path(folder)
         data = json.loads((folder / "config.json").read_text())
-        for legacy in Autoencoder._legacy_config_fields & data.keys():
-            data.pop(legacy)                               # LM provenance moved to source.json
+        legacy = {k: data.pop(k) for k in Autoencoder._legacy_config_fields & data.keys()}
+        source = folder / "source.json"
+        if legacy and not source.exists():
+            source.write_text(json.dumps(legacy, indent=2))    # migrate provenance into sibling
         ae = Autoencoder.from_config(**data)
         ae.load_state_dict(load_file(str(folder / "model.safetensors")), strict=True)
         return ae
@@ -157,7 +159,7 @@ class Autoencoder(nn.Module):
 
             ae = Autoencoder.from_hub("bae/qwen3.5-0.8b-l18-mlp-composite")
         """
-        from huggingface_hub import snapshot_download  # noqa: PLC0415 — only loaded on Hub path
+        from huggingface_hub import snapshot_download  # lazy: only loaded on Hub path
         return Autoencoder.from_path(snapshot_download(repo_id=repo))
 
     def save(self, folder: pathlib.Path) -> pathlib.Path:
@@ -170,5 +172,5 @@ class Autoencoder(nn.Module):
     def push(self, folder: pathlib.Path, *, repo: str) -> None:
         """Upload ``folder`` contents to HuggingFace Hub ``repo`` root. ``from_path(repo)``
         round-trips."""
-        from huggingface_hub import HfApi  # noqa: PLC0415 — lazy: only loaded on push
+        from huggingface_hub import HfApi  # lazy: only loaded on push
         HfApi().upload_folder(folder_path=folder, repo_id=repo)

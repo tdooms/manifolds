@@ -51,7 +51,7 @@ def compute_atlas(ae: Autoencoder, cache: Activations, latent_ids: Tensor,
     on-disk Frictionless manifest)."""
     # umap emits an ImportWarning at module load (tensorflow optional dep);
     # deferring past pytest's strict warning filter avoids a test-time hard fail.
-    from umap import UMAP  # noqa: PLC0415
+    from umap import UMAP
     samples, latents = manifold.sample(ae, cache, latent_ids.cuda(),
                                        steps=STEPS, n_samples=SAMPLES_PER_LATENT)
     F = cross_gram(ae, ae).abs()

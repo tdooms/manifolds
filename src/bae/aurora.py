@@ -78,7 +78,7 @@ def aurora(
     eta=0.05,
     weight_decay=0.025,
     mu=0.95,
-    nesterov=True,  # noqa: FBT002 — vendored verbatim from tilde-research/aurora-release
+    nesterov=True,  # vendored verbatim from tilde-research/aurora-release
     pp_iterations=2,
     pp_beta=0.5,
     eps=1e-7,
