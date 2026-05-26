@@ -1,4 +1,6 @@
 import torch
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from bae import Autoencoder
 from bae.composite import balance_cp_gauge_
@@ -53,12 +55,25 @@ def _mse(ae, x: torch.Tensor) -> torch.Tensor:
     return (recon_sq - 2 * cross + target).mean()
 
 
-def test_symcomposite_reconstruction_matches_materialized_symmetric_forms():
-    torch.manual_seed(0)
+@given(d_model=st.integers(min_value=2, max_value=16),
+       d_hidden=st.integers(min_value=2, max_value=16),
+       d_latent=st.integers(min_value=1, max_value=8),
+       n_tokens=st.integers(min_value=1, max_value=16),
+       seed=st.integers(min_value=0, max_value=2**31 - 1))
+@settings(deadline=None, max_examples=30)
+def test_symcomposite_reconstruction_matches_materialized_symmetric_forms(
+    d_model, d_hidden, d_latent, n_tokens, seed,
+):
+    """Load-bearing correctness invariant: ``reconstruction()`` returns the same
+    recon_sq / cross / target that you'd get from explicitly materialising the
+    symmetric forms ``B_k`` and computing ⟨xx^T, B_k⟩. Property: holds across any
+    (d_model, d_hidden, d_latent, n_tokens, seed)."""
+    torch.manual_seed(seed)
     ae = Autoencoder.from_config(
-        kind="symcomposite", d_model=6, d_hidden=10, d_latent=5, alpha=0.0, tiles=1,
+        kind="symcomposite", d_model=d_model, d_hidden=d_hidden, d_latent=d_latent,
+        alpha=0.0, tiles=1,
     ).double()
-    x = torch.randn(7, 6, dtype=torch.float64)
+    x = torch.randn(n_tokens, d_model, dtype=torch.float64)
 
     latent = ae.encode(x)
     recon_sq, cross, target = ae.reconstruction(latent, x)

@@ -26,7 +26,7 @@ from tqdm import tqdm
 
 from bae import WEIGHTS, Autoencoder
 from bae.aurora import Aurora
-from bae.composite import balance_cp_gauge_
+from bae.composite import Composite, SymmetricComposite, balance_cp_gauge_
 from bae.cp_aurora import CPAurora, CPAuroraDiagonal, CPAuroraSym
 from bae.utils import Activations, Sparsifier
 
@@ -39,7 +39,7 @@ _CP_OPTIMIZERS = {
 
 
 def _has_cp_factors(autoencoder: Autoencoder) -> bool:
-    return autoencoder.composition is not None and hasattr(autoencoder, "left") and hasattr(autoencoder, "right")
+    return isinstance(autoencoder, Composite) and autoencoder.composition is not None
 
 
 def _scale_solve_mode(value) -> str:
@@ -184,7 +184,7 @@ def _build_sparsifier(cfg: DictConfig, autoencoder: Autoencoder) -> Sparsifier:
 
 
 def _maybe_solve_scale(autoencoder: Autoencoder, acts: Tensor, *, mode: str, modes: set[str]) -> dict[str, float]:
-    if mode in modes and hasattr(autoencoder, "solve_composition_scale_"):
+    if mode in modes and isinstance(autoencoder, SymmetricComposite):
         return autoencoder.solve_composition_scale_(acts)
     return {}
 

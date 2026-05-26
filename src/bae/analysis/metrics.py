@@ -23,6 +23,9 @@ from torch import Tensor
 from bae import Autoencoder
 from bae.analysis import EPSILON, ZERO_THRESHOLD
 from bae.analysis.similarity import cross_gram, frobenius, hungarian
+from bae.baseline import Baseline
+from bae.composite import Composite, SymmetricComposite
+from bae.primitive import Primitive
 
 FIRE_THRESHOLD = 1e-3                                                       # |h| > this counts as firing
 DEAD_LATENT_FIRING_RATE = 1e-3                                              # firing rate below = dead
@@ -101,7 +104,7 @@ def _normalise_tokens(x: Tensor) -> Tensor:
 
 
 def _is_bilinear(ae: Autoencoder) -> bool:
-    return hasattr(ae, "left") and hasattr(ae, "right")
+    return isinstance(ae, (Primitive, Composite))
 
 
 def _matrix_weights(ae: Autoencoder) -> tuple[tuple[str, Tensor], ...]:
@@ -117,7 +120,7 @@ def _matrix_weights(ae: Autoencoder) -> tuple[tuple[str, Tensor], ...]:
         if ae.composition is not None:
             mats.insert(0, ("composition", ae.composition.weight))
         return tuple(mats)
-    if hasattr(ae, "encoder") and hasattr(ae, "decoder"):
+    if isinstance(ae, Baseline):
         return (("encoder", ae.encoder.weight), ("decoder", ae.decoder.weight))
     return tuple((name, p) for name, p in ae.named_parameters() if p.dim() == 2)
 
@@ -131,7 +134,7 @@ def _latent_gram(ae: Autoencoder) -> Tensor | None:
     """
     if _is_bilinear(ae):
         return cross_gram(ae, ae)
-    if hasattr(ae, "decoder"):
+    if isinstance(ae, Baseline):
         W = ae.decoder.weight.float()
         return W.T @ W
     return None
@@ -315,7 +318,7 @@ def _accumulate(ae: Autoencoder, acts: Tensor) -> dict[str, Tensor]:
     for chunk in acts.split(ACTIVATION_CHUNK):
         chunk = _normalise_tokens(chunk)
         z = ae.encode(chunk)
-        if hasattr(ae, "reconstruction_parts"):
+        if isinstance(ae, SymmetricComposite):
             parts = ae.reconstruction_parts(z, chunk)
             if len(parts) == 5:
                 recon_sq, sym_recon_sq, storage_recon_sq, cross, target = parts

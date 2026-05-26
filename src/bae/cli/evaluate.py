@@ -29,6 +29,8 @@ from loguru import logger
 
 from bae import ACTIVATIONS, ARTIFACTS, ROOT, Autoencoder
 from bae.analysis import metrics
+from bae.composite import Composite
+from bae.primitive import Primitive
 from bae.utils import Activations
 
 EVAL_CACHE_VERSION = 4
@@ -374,14 +376,10 @@ def _print_headline(records: list[dict[str, Any]]) -> None:
     print(table)
 
 
-def _is_pairwise_candidate(ae: Autoencoder) -> bool:
-    return hasattr(ae, "left") and hasattr(ae, "right")
-
-
 @torch.inference_mode()
 def _print_pairwise(weights: list[pathlib.Path], *, device: torch.device) -> None:
     loaded = {w: Autoencoder.from_path(w).to(device).float().eval() for w in weights}
-    candidates = {w: ae for w, ae in loaded.items() if _is_pairwise_candidate(ae)}
+    candidates = {w: ae for w, ae in loaded.items() if isinstance(ae, (Primitive, Composite))}
     skipped = [w.name for w in loaded if w not in candidates]
     if skipped:
         logger.warning(f"skipping pairwise similarity for non-bilinear checkpoints: {', '.join(skipped)}")

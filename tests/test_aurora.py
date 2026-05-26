@@ -7,27 +7,39 @@ have a tighter row-leverage distribution than plain :func:`polar` when the input
 anisotropic, with the mean closer to the target ``n/m``.
 """
 import torch
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from torch.optim import Muon
 
 from bae.aurora import Aurora, aurora, polar
 
 
-def test_polar_orthogonal_columns():
+@given(m=st.integers(min_value=64, max_value=2048),
+       n=st.integers(min_value=1, max_value=512),
+       seed=st.integers(min_value=0, max_value=2**31 - 1))
+@settings(deadline=None, max_examples=30)
+def test_polar_orthogonal_columns(m, n, seed):
     """polar(M) has orthonormal columns: UᵀU ≈ I_n (left-semi-orthogonal). Loose tolerance
-    because the 12-step simple-quintic is bf16 and approximate."""
-    torch.manual_seed(0)
-    M = torch.randn(2048, 128)
+    because the 12-step simple-quintic is bf16 and approximate. Property: holds for any
+    tall-or-square shape (m ≥ n) at any seed."""
+    n = min(n, m)
+    torch.manual_seed(seed)
+    M = torch.randn(m, n)
     U = polar(M)
     gram = U.float().T @ U.float()
-    assert torch.allclose(gram, torch.eye(128), atol=0.1)
+    assert torch.allclose(gram, torch.eye(n), atol=0.1)
 
 
-def test_polar_handles_wide_input():
-    """Wide inputs (m < n) should be transposed in/out; output shape == input shape."""
-    torch.manual_seed(0)
-    M = torch.randn(64, 512)
-    U = polar(M)
-    assert U.shape == M.shape
+@given(m=st.integers(min_value=8, max_value=2048),
+       n=st.integers(min_value=8, max_value=2048),
+       seed=st.integers(min_value=0, max_value=2**31 - 1))
+@settings(deadline=None, max_examples=30)
+def test_polar_preserves_shape(m, n, seed):
+    """Output shape == input shape for any (m, n) — tall, wide, or square. The wide-input
+    path transposes in / out so the public surface is shape-preserving."""
+    torch.manual_seed(seed)
+    M = torch.randn(m, n)
+    assert polar(M).shape == M.shape
 
 
 def test_isotropic_leverage():

@@ -47,7 +47,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "hypothesis>=6"]
 examples = ["scanpy>=1.10", "anndata", "pooch"]                         # MNIST uses sklearn (already in core); scRNA needs scanpy + pooch for the Tabula Sapiens download
 
 [tool.ruff]

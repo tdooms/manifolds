@@ -22,7 +22,7 @@ from tqdm import tqdm
 
 from bae import Autoencoder
 from bae.analysis.forms import canonicalize
-from bae.analysis.similarity import cross_gram, frobenius, hungarian
+from bae.analysis.similarity import cross_gram, frobenius, hungarian, off_diagonal_mean
 from bae.figures import ALPHAS, D_MODEL, load_ae
 from bae.figures.theme import BG, COLORS
 
@@ -80,8 +80,7 @@ def plot(cache_dir: pathlib.Path) -> go.Figure:
         for kind in (*[s[0] for s in SWEEPS], "cross"):
             z = cross_z[metric] if kind == "cross" else sweep[kind][metric]
             block = z if kind == "cross" else z[1:, 1:]                     # α-sweep: skip uninit row/col
-            n = block.shape[0]
-            pct = 100 * float(block.sum() - block.trace()) / (n * n - n)
+            pct = 100 * off_diagonal_mean(block)
             titles.append(f"<b>{kind.capitalize()} · {metric.capitalize()}</b>"
                           f"<br><span style='font-size:11px;opacity:0.6'>⟨off-diag⟩ = {pct:.0f}%</span>")
 

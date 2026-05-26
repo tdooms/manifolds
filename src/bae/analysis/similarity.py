@@ -43,6 +43,13 @@ def frobenius(F: Tensor, fa_norm: Tensor, fb_norm: Tensor) -> Tensor:
     return F.norm() / (fa_norm * fb_norm).sqrt()
 
 
+def off_diagonal_mean(block: Tensor) -> float:
+    """Average of off-diagonal entries of a square matrix. Used by the similarity
+    heatmaps to report a single-number summary per panel."""
+    n = block.shape[0]
+    return float(block.sum() - block.trace()) / (n * n - n)
+
+
 @torch.no_grad()
 def hungarian(F: Tensor, fa_diag: Tensor, fb_diag: Tensor, *, topk: int = 1024) -> Tensor:
     """Matched-trace similarity on the top-``topk`` composites (by ``‖B_k‖²_F``).
