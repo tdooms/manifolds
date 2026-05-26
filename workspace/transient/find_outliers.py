@@ -6,8 +6,8 @@ import torch
 from einops import einsum, repeat
 from transformers import AutoTokenizer
 
-from autoencoders import Autoencoder
-from autoencoders.utils.cache import Cache
+from bae import Autoencoder
+from bae.utils.cache import Cache
 
 COMPOSITE = 65
 TOPK = 50

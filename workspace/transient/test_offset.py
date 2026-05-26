@@ -16,8 +16,8 @@ import sys
 import torch
 from einops import einsum
 
-from autoencoders import Autoencoder
-from autoencoders.utils import Cache
+from bae import Autoencoder
+from bae.utils import Cache
 
 K = int(sys.argv[1]) if len(sys.argv) > 1 else 3737
 N_BATCHES = 32

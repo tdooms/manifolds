@@ -37,6 +37,7 @@ dependencies = [
     "polars>=1.40.0",
     "pyarrow>=22.0.0",
     "loguru>=0.7.3",
+    "beartype>=0.18",
     "kahypar",
     "playwright>=1.50.0",
     "imageio-ffmpeg>=0.6.0",
@@ -70,15 +71,18 @@ ignore = [
 "**/__init__.py"            = ["F401", "F403"]
 "tests/*"                   = ["E741"]
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
 [project.scripts]
-train = "cli.train:main"
-extract = "cli.extract:main"
-figure = "cli.figure:main"
-dashboard = "cli.dashboard:main"
-cluster = "cli.cluster:main"
-collapse = "cli.collapse:main"
-record = "cli.record:main"
-refine = "cli.refine:main"
+train = "bae.cli.train:main"
+extract = "bae.cli.extract:main"
+figure = "bae.cli.figure:main"
+dashboard = "bae.cli.dashboard:main"
+cluster = "bae.cli.cluster:main"
+collapse = "bae.cli.collapse:main"
+record = "bae.cli.record:main"
+evaluate = "bae.cli.evaluate:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -88,7 +92,7 @@ build-backend = "hatchling.build"
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/autoencoders", "src/analysis", "src/figures", "src/cli"]
+packages = ["src/bae"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"src/cli/conf" = "cli/conf"
+"src/bae/cli/conf" = "bae/cli/conf"

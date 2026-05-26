@@ -17,8 +17,8 @@ import torch
 from einops import einsum
 from transformers import AutoTokenizer
 
-from autoencoders import Autoencoder
-from autoencoders.utils import Cache
+from bae import Autoencoder
+from bae.utils import Cache
 
 K = int(sys.argv[1]) if len(sys.argv) > 1 else 1572
 N_BATCHES = 32                                                          # 32 × ~8k tokens ≈ 250k

@@ -13,7 +13,9 @@ activations: ???
 
 autoencoder:
   kind: composite
-  d_hidden: 16384         # absolute hidden dim — Composite-only (composite / quadratic)
+  # absolute hidden dim — CP-factorized kinds (composite / symcomposite /
+  # symcentercomposite / symtr0composite / quadratic)
+  d_hidden: 16384
   d_latent: 8192          # absolute latent dim (all kinds)
   alpha: 0.3              # weight on the activation density penalty
   tiles: 4                # bilinear tile-pair count (must divide d_hidden / d_latent)
@@ -27,35 +29,38 @@ data:
                            # of the cache's own batch_size — that one is metadata, not validated.
 
 steps: 1024
-muon_lr: 0.03              # all AE params are 2-D Linear weights → single Muon optimizer
-muon_wd: 1.0e-3            # tail-trimmer on Muon's polar-style updates (singular values ≈ 1, ‖p‖ grows unchecked otherwise)
+muon_lr: 0.03              # Aurora learning rate; name kept for old sweep compatibility
+muon_wd: 1.0e-3            # tail-trimmer on Aurora's polar-style updates (singular values ≈ 1, ‖p‖ grows unchecked otherwise)
 seed: 0                    # streaming dataset shuffle + cache shuffle buffer
 
-# Optimizer choice. `aurora` (default) = Muon + row-uniformisation on all params.
+# Optimizer choice. `aurora` (default) = official Aurora on all params.
 # `cpaurora` = Aurora's leverage-uniform polar step in the CP storage-pullback
 # metric on (left, right); composition kept on Aurora. Only meaningful for
-# kind ∈ {composite, quadratic}.
+# kind ∈ {composite, symcomposite, symcentercomposite, symtr0composite, quadratic}.
 # `cpaurora_diag` = diagonal-only ablation of `cpaurora`. Per-atom scale
 # s_a = ‖C_·a‖·‖R_a‖ (or ‖L_a‖) replaces the dense H⁻¹ᐟ² sandwich. No Chebyshev,
 # no R×R Grams; runs at ~Aurora speed. Tests whether the off-diagonal
 # Khatri-Rao coupling is load-bearing.
 # `cpaurora_sym` = symmetric (quadratic-form) pullback metric, matvec-based
 # Chebyshev on the full (R·d_m) operator. ~2–3× cost over `cpaurora`.
-# `cpmuon` = plain Muon polar in the storage M-metric, with per-step
-# gauge canonicalisation (‖l_a‖ = ‖r_a‖ = 1, C absorbs the scale).
-# Aurora-on-(L,R) is redundant once gauge is fixed; only C stays on Aurora.
 optimizer: aurora
 cp_aurora_eps_M_rel: 1.0e-2     # relative ridge on the (R, R) block metric, with hard floor 1e-6
 cp_aurora_pp_iterations: 2      # Aurora projection iterations (Tilde canonical: 2)
 cp_aurora_pp_beta: 0.5          # Aurora EMA damping on row-leverage preconditioner (Tilde canonical: 0.5)
 cp_aurora_wd_lr: 0.0            # WD on (L, R_W). Default 0 — factorwise WD on CP storage is not
-                                # gauge-invariant. Revisit after Phase 5e (atom-rebalance).
+                                # gauge-invariant. CP-Aurora is research-only for now.
+cp_gauge_init: true             # one-shot minimum-norm CP gauge; preserves represented function
+cp_scale_solve: final           # none/final/step/both; final-only avoids minibatch scale jitter
 
 sparsifier:
   support: 0.001           # fraction of D weights kept (target after warmup); 1.0 = keep everything
   warmup: 0.5              # anneal mask over the first <warmup> fraction of training
   finetune: 0.2            # freeze mask in the last <finetune> fraction of training
   row_floor: 3             # per-row floor against dead neurons (OpenAI-style)
+  schedule: smooth_log     # alternatives: quadratic, log, quadratic_log_tail
+  smooth_log_gamma: 1.4142135623730951  # sqrt(2): between pure log and quadratic
+  tail_support: 0.01       # start the log-tail once the kept fraction reaches this level
+  tail_fraction: 0.25      # fraction of warmup spent in the tail; 0.25 = 128/512 steps at default
 
 project: bae               # wandb project; override or set to null to disable logging
 push_to_hub: false

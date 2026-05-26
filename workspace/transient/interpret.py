@@ -10,8 +10,8 @@ from collections import Counter
 import torch
 from transformers import AutoTokenizer
 
-from autoencoders import Autoencoder
-from autoencoders.utils.cache import Cache
+from bae import Autoencoder
+from bae.utils.cache import Cache
 
 K = int(sys.argv[1]) if len(sys.argv) > 1 else 2450
 TOPK_COMPOSITE = 30                                                         # tokens to show for composite

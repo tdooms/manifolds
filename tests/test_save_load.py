@@ -2,17 +2,17 @@
 import pytest
 import torch
 
-from autoencoders import Autoencoder
+from bae import Autoencoder
 
 
-@pytest.mark.parametrize("kind", ["atomic", "composite", "topk"])
+@pytest.mark.parametrize("kind", ["atomic", "composite", "baseline"])
 def test_save_load_roundtrip(tmp_path, device, kind):
     """``save(folder)`` writes ``config.json`` + ``model.safetensors``; ``from_path(folder)``
     reads them back. No global path conventions — the caller owns the destination."""
-    kw = dict(kind=kind, d_model=32, d_latent=64, hoyer=0.1)
+    kw = dict(kind=kind, d_model=32, d_latent=64, alpha=0.1)
     if kind == "composite":
         kw["d_hidden"] = 128
-    if kind == "topk":
+    if kind == "baseline":
         kw["k"] = 8
     ae = Autoencoder.from_config(**kw).to(device)
     folder = tmp_path / ae.name

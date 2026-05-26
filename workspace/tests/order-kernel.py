@@ -2,7 +2,7 @@
 %load_ext autoreload
 %autoreload 2
 
-from autoencoders.utils import gram_block
+from bae.utils import gram_block
 import torch
 import plotly.express as px
 

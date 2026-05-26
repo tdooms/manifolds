@@ -7,8 +7,8 @@ Reference implementation accompanying the bilinear-autoencoder paper (anonymous 
 ```bash
 uv sync --extra dev
 uv run extract                                                                 # base model → activation cache
-uv run train activations=_activations/qwen3.5-0.8b-l18-mlp autoencoder.kind=composite  # cache → AE weights
-uv run dashboard _weights/qwen3.5-0.8b-l18-mlp/<name>                          # cache + AE → per-composite manifold data
+uv run train activations=data/activations/qwen3.5-0.8b-l18-mlp autoencoder.kind=composite  # cache → AE weights
+uv run dashboard artifacts/weights/qwen3.5-0.8b-l18-mlp/<name>                  # cache + AE → per-composite manifold data
 cd frontend && npm install && npm run dev                                      # http://localhost:5173
 ```
 
@@ -17,46 +17,46 @@ cd frontend && npm install && npm run dev                                      #
 A trained AE loads with:
 
 ```python
-from autoencoders import Autoencoder
-ae = Autoencoder.from_path("_weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-h3e-1")
+from bae import Autoencoder
+ae = Autoencoder.from_path("artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-h3e-1")
 ```
 
 ## Pipeline
 
 ```text
-extract  ─►  _activations/<base>-l<NN>-<hook>/             (token-flat cache + sequences + manifest)
-train    ─►  _weights/<base>-l<NN>-<hook>/<ae.name>/       (config.json + model.safetensors + source.json)
+extract  ─►  data/activations/<base>-l<NN>-<hook>/         (token-flat cache + sequences + manifest)
+train    ─►  artifacts/weights/<base>-l<NN>-<hook>/<ae.name>/  (config.json + model.safetensors + source.json)
 render   ─►  artifacts/manifolds/<base>-l<NN>-<hook>/<ae.name>/  (per-composite feather + json)
 ```
 
-Eight `uv run` entrypoints (`extract`, `train`, `dashboard`, `figure`, `cluster`, `collapse`, `record`, `refine`). Hydra-driven; `train.yaml` is the shared config, `extract.yaml` inherits.
+Eight `uv run` entrypoints (`extract`, `train`, `dashboard`, `figure`, `cluster`, `collapse`, `record`, `evaluate`). Hydra-driven; `train.yaml` is the shared config, `extract.yaml` inherits.
 
 | Command | Reads | Writes | Config |
 | --- | --- | --- | --- |
-| `uv run extract` | streamed HF dataset | `_activations/...` | [`extract.yaml`](src/cli/conf/extract.yaml) |
-| `uv run train` | `_activations/...` (cache) **or** base model (live) | `_weights/...` | [`train.yaml`](src/cli/conf/train.yaml) |
-| `uv run dashboard <weights>` | `_activations/...` + `_weights/...` | `artifacts/manifolds/...` | — |
+| `uv run extract` | streamed HF dataset | `data/activations/...` | [`extract.yaml`](src/bae/cli/conf/extract.yaml) |
+| `uv run train` | `data/activations/...` (cache) | `artifacts/weights/...` | [`train.yaml`](src/bae/cli/conf/train.yaml) |
+| `uv run dashboard <weights>` | `data/activations/...` + `artifacts/weights/...` | `artifacts/manifolds/...` | — |
 | `uv run cluster <id>` | active dump (`artifacts/manifolds/...`) | `artifacts/manifolds/.../latent_NNNNN.cluster.json` + `clusters.json` | — |
-| `uv run figure prepare <fig>` | `_weights/...`, `_activations/...` | `artifacts/paper/figures/cache/<fig>/` | — |
+| `uv run figure prepare <fig>` | `artifacts/weights/...`, `data/activations/...` | `artifacts/paper/figures/cache/<fig>/` | — |
 | `uv run figure plot <fig>` | `artifacts/paper/figures/cache/<fig>/` | `artifacts/paper/figures/{pdf,png}/<fig>.{pdf,png}` | — |
 | `uv run figure all <fig>` | (both above) | (both above) | — |
-| `uv run collapse <weights>` | `_weights/...` + manifold `index.feather` | `artifacts/paper/figures/collapse-<name>.{html,png}` | — |
+| `uv run collapse <weights>` | `artifacts/weights/...` + manifold `index.feather` | `artifacts/paper/figures/collapse-<name>.{html,png}` | — |
 | `uv run record <id>` | active dump | `artifacts/paper/videos/composite_NNNNN.{mp4,gif}` | — |
-| `uv run refine <file>...` | (any source file) | `artifacts/review/<file>.json` (iterative claude-subagent code-taste loop) | — |
+| `uv run evaluate <weights>...` | `artifacts/weights/...` | `artifacts/evals/<name>.parquet` | — |
 
 `prepare` and `plot` are split by a strict data bottleneck: `prepare` is the only step that touches the GPU and produces the cached `compute()` output, `plot` is pure-render and reproduces the same figure from cache alone. Re-rendering after a render-only edit (palette, layout) is GPU-free; only math changes that affect `compute()` need a re-`prepare`.
 
 Both `extract` and `train` are **fail-fast** about state:
 
 - `extract` refuses to write into a directory that already has a `manifest.json`. Delete the directory to start fresh.
-- `train activations=<path>` validates the cache's manifest against `model_name`, `layer`, `hook`, `data.name`, `data.subset`, `data.sequence_length` — any mismatch crashes immediately. `train` without `activations=` enters live mode (no validation needed; the live source IS the source of truth).
+- `train activations=<path>` validates the cache's manifest against `model_name`, `layer`, `hook`, `data.name`, `data.subset`, `data.sequence_length` — any mismatch crashes immediately. `activations=` is required; live-streaming mode was retired in favour of an explicit ahead-of-time `extract` step.
 
 ## Cache layout
 
 The cache is **token-flat** with full provenance.
 
 ```text
-_activations/<base>-l<NN>-<hook>/
+data/activations/<base>-l<NN>-<hook>/
     manifest.json              model_name, hook_target, seed, total_tokens, ...
     sequences.safetensors      (n_seqs, sequence_length) int32 — source token IDs
     shard_NNNN.safetensors     parallel columns acts (n, d_model), seq_idx (n,), pos (n,)
@@ -67,7 +67,7 @@ Each shard holds activations after BOS + padding are dropped. The shuffle buffer
 Reads:
 
 ```python
-from autoencoders.utils import Activations
+from bae.utils import Activations
 cache = Activations(path=..., batch_size=B)
 for acts, seq_idx, pos in cache:
     ...
@@ -92,7 +92,7 @@ Each class implements `encode(x) → latent` + `reconstruction(latent, x) → (r
 
 ## Analysis
 
-[`Manifold`](src/analysis/manifold.py) eigendecomposes each composite's symmetric form `B_k = Σⱼ D[k,j]·(lⱼrⱼᵀ + rⱼlⱼᵀ)/2` and projects each input onto the top-3 eigvecs (3D scatter), colored by `xᵀ|B_k|x ≥ 0` (the PSD operator-absolute, no cancellation). `manifold.dump(...)` writes one feather + json pair per composite that the dashboard consumes directly.
+[`Manifold`](src/bae/analysis/manifold.py) eigendecomposes each composite's symmetric form `B_k = Σⱼ D[k,j]·(lⱼrⱼᵀ + rⱼlⱼᵀ)/2` and projects each input onto the top-3 eigvecs (3D scatter), colored by `xᵀ|B_k|x ≥ 0` (the PSD operator-absolute, no cancellation). `manifold.dump(...)` writes one feather + json pair per composite that the dashboard consumes directly.
 
 `canonicalize()` is a pure gauge fix: `‖L_j‖ = ‖R_j‖ = 1` and `⟨L_j, R_j⟩ ≥ 0`, with the absorbed scale moved into `D`. Forward, loss, and `B_k` are invariant. Run before rendering so the displayed signs and magnitudes are canonical.
 
@@ -106,7 +106,7 @@ cd frontend && npm run build                       # static site → frontend/di
 ./frontend/deploy.sh                               # build + push to Cloudflare R2 + Pages
 ```
 
-Each AE's dashboard data lives in `artifacts/manifolds/<base>-l<NN>-<hook>/<name>/` (Apache Arrow feathers + JSON sidecars). The **frontend owns the schemas** under [`frontend/src/lib/schemas/atlas.ts`](frontend/src/lib/schemas/atlas.ts); route loaders parse-on-read, and [`frontend/test/atlas_contract.test.ts`](frontend/test/atlas_contract.test.ts) validates the local active atlas. The Python side ([`src/analysis/atlas.py`](src/analysis/atlas.py)) is a dumb producer.
+Each AE's dashboard data lives in `artifacts/manifolds/<base>-l<NN>-<hook>/<name>/` (Apache Arrow feathers + JSON sidecars). The **frontend owns the schemas** under [`frontend/src/lib/schemas/atlas.ts`](frontend/src/lib/schemas/atlas.ts); route loaders parse-on-read, and [`frontend/test/atlas_contract.test.ts`](frontend/test/atlas_contract.test.ts) validates the local active atlas. The Python side ([`src/bae/analysis/atlas.py`](src/bae/analysis/atlas.py)) is a dumb producer.
 
 `uv run dashboard <weights> describe` runs one batched Claude call per ~80 latents in parallel, labelling every alive latent into `curated.json`. Incremental: re-running only re-labels missing IDs.
 
@@ -124,31 +124,34 @@ Layer sweeps, α-sweeps, privileged checkpoints, Aurora optimizer comparison —
 - **Loss is per-token cosine-sim distance** against the pure quadratic `xxᵀ`: `error = ‖recon − xxᵀ‖² / ‖x‖⁴`, mean over tokens, in `[0, 1]` (after a `clamp_min` on the divisor).
 - **Manifold colour is non-negative.** Uses `|B| = V diag(|λ|) Vᵀ` so interfering eigvecs never cancel.
 - **No CWD-relative artifacts.** `WEIGHTS` / `ACTIVATIONS` / `MANIFOLDS` are anchored to the repo root; commands work from any subdir.
-- **`workspace/transient/`** holds one-off scripts. Anything repeated belongs in [src/cli/](src/cli/) as a `uv run` command.
-- **`artifacts/paper/figures/transient/`** holds throw-away PNGs from those scripts. If a plot proves worth keeping, promote it to a `src/figures/<name>.py` module so it joins `artifacts/paper/figures/{pdf,png}/` and is regenerable from cached `compute()`.
+- **`workspace/transient/`** holds one-off scripts. Anything repeated belongs in [src/bae/cli/](src/bae/cli/) as a `uv run` command.
+- **`artifacts/paper/figures/transient/`** holds throw-away PNGs from those scripts. If a plot proves worth keeping, promote it to a `src/bae/figures/<name>.py` module so it joins `artifacts/paper/figures/{pdf,png}/` and is regenerable from cached `compute()`.
 - **`artifacts/reports/`** is tracked; everything else under `artifacts/` is gitignored.
 
 ## Repository layout
 
 ```text
 src/
-  autoencoders/
+  bae/
     base.py            Config + Autoencoder ABC + save/from_path + canonicalize
-    composite.py       Composite (kind="composite") + Quadratic(Composite) (kind="quadratic")
+    composite.py       Composite (kind="composite") + Quadratic(Composite) + Symmetric{,Centered,Traceless} variants
     primitive.py       Primitive (kind="atomic")
-    topk.py            TopK SAE baseline
-    monarch.py         Monarch-matrix variant (cotengra TN contractions)
-    experimental/      retired kinds — load-only fallback
-    utils/             Activations, Sparsifier, hooks, aurora optimizer
-  analysis/            manifold, spectrum, similarity, atlas
-  cli/                 train, extract, dashboard, cluster, figure, collapse, record, refine
-  figures/             paper figure modules
-tutorials/             images.ipynb + scrna.ipynb tutorial notebooks
-frontend/              SvelteKit dashboard
+    baseline.py        Baseline (kind="baseline") — linear top-k SAE
+    aurora.py          Aurora optimizer (paper reproduction)
+    cp_aurora.py       CP-factored Aurora variant
+    analysis/          manifold, spectrum, similarity, atlas, forms, metrics
+    cli/               train, extract, dashboard, cluster, figure, collapse, record, evaluate
+    figures/           paper figure modules
+    utils/             Activations, Sparsifier, hooks
+tutorials/             images.ipynb + scrna.ipynb + dinov3.ipynb
+frontend/              Svelte dashboard
 tests/                 pytest
+data/                  raw activations + logs — gitignored
 artifacts/
+  weights/             trained AE checkpoints — gitignored
   paper/               paper-companion outputs (figures, experiments, videos) — gitignored
   reports/             tracked audit reports
+  experiments/         tracked H/M/R/L experiment logs
   manifolds/           dashboard data — gitignored
 ```
 

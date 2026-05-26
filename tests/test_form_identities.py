@@ -18,7 +18,7 @@ def test_form_equals_composite_activation(tiny_ae):
     visualisation is lying about what it's showing.
     """
     ae = tiny_ae(dtype=torch.float32)
-    down = ae.down.weight
+    down = ae.composition.weight
     left, right = ae.left.weight, ae.right.weight
 
     x = torch.randn(7, ae.config.d_model)
@@ -38,7 +38,7 @@ def test_form_equals_composite_activation(tiny_ae):
 
 def test_form_is_symmetric(tiny_ae):
     ae = tiny_ae(dtype=torch.float32)
-    down, left, right = ae.down.weight, ae.left.weight, ae.right.weight
+    down, left, right = ae.composition.weight, ae.left.weight, ae.right.weight
     for k in range(min(5, down.shape[0])):
         inds = down[k].abs().argsort(descending=True)
         form = einsum(down[k, inds], left[inds], right[inds], "n, n a, n b -> a b")
@@ -48,7 +48,7 @@ def test_form_is_symmetric(tiny_ae):
 
 def test_eigvals_real_and_ordered(tiny_ae):
     ae = tiny_ae(dtype=torch.float32)
-    down, left, right = ae.down.weight, ae.left.weight, ae.right.weight
+    down, left, right = ae.composition.weight, ae.left.weight, ae.right.weight
     inds = down[0].abs().argsort(descending=True)
     f = einsum(down[0, inds], left[inds], right[inds], "n, n a, n b -> a b")
     ev = torch.linalg.eigvalsh(0.5 * (f + f.T))

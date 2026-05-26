@@ -1,14 +1,13 @@
 """Tests for the manifold sampling pipeline — Path 1 sampling on real AEs.
 
 Covers: shapes; that each kept sample's ``h`` value matches ``ae.encode(x)[k]`` for the
-token it provenance-resolves to; density bounds; neighbour-self exclusion.
+token it provenance-resolves to; density bounds.
 """
 import torch
 
-from analysis.manifold import sample
-from analysis.similarity import neighbours, self_similarity
-from autoencoders import Autoencoder
-from autoencoders.utils import Activations, write_shards
+from bae import Autoencoder
+from bae.analysis.manifold import sample
+from bae.utils import Activations, write_shards
 
 META = {"model_name": "fake", "layer": 0, "hook": "mlp",
         "dataset_name": "ds", "dataset_subset": "s", "sequence_length": 1}
@@ -27,7 +26,7 @@ def _setup(tmp_path, *, dim=8, d_hidden=16, d_latent=8, steps=4, batch=4):
     write_shards(tmp_path, _fake_source(steps, batch, dim), meta=META, steps=steps, shard_size=8)
     cache = Activations(path=tmp_path, batch_size=batch)
     ae = Autoencoder.from_config(kind="composite", d_model=dim, d_hidden=d_hidden,
-                                 d_latent=d_latent, hoyer=0.0, tiles=1).float()
+                                 d_latent=d_latent, alpha=0.0, tiles=1).float()
     return ae, cache
 
 
@@ -42,9 +41,9 @@ def _by_provenance(cache: Activations) -> dict[tuple[int, int], torch.Tensor]:
 
 def test_sample_shapes(tmp_path):
     ae, cache = _setup(tmp_path)
-    ids = torch.arange(ae.down.weight.shape[0])
+    ids = torch.arange(ae.composition.weight.shape[0])
     samples, latents = sample(ae, cache, ids, steps=4, n_samples=8)
-    m, d = ae.down.weight.shape[0], ae.config.d_model
+    m, d = ae.composition.weight.shape[0], ae.config.d_model
     assert samples.height == 8 * m
     assert samples.columns == ["latent_id", "x", "y", "z", "h", "seq_idx", "pos"]
     assert latents.height == m
@@ -55,7 +54,7 @@ def test_h_matches_encode(tmp_path):
     """Each sampled ``h`` must equal ``ae.encode(x)[latent_id]`` for the token its
     ``(seq_idx, pos)`` resolves to. This is the load-bearing correctness invariant."""
     ae, cache = _setup(tmp_path)
-    ids = torch.arange(ae.down.weight.shape[0])
+    ids = torch.arange(ae.composition.weight.shape[0])
     samples, _ = sample(ae, cache, ids, steps=4, n_samples=8)
     by = _by_provenance(cache)
     for row in samples.iter_rows(named=True):
@@ -69,14 +68,9 @@ def test_h_matches_encode(tmp_path):
 
 def test_density_in_unit_interval(tmp_path):
     ae, cache = _setup(tmp_path)
-    ids = torch.arange(ae.down.weight.shape[0])
+    ids = torch.arange(ae.composition.weight.shape[0])
     _, latents = sample(ae, cache, ids, steps=4, n_samples=8)
     density = latents["density"].to_torch()
     assert (density >= 0).all() and (density <= 1).all()
 
 
-def test_neighbours_excludes_self(tmp_path):
-    ae, _ = _setup(tmp_path, d_hidden=32, d_latent=16)
-    nbr_idx, _ = neighbours(self_similarity(ae))
-    for i in range(nbr_idx.shape[0]):
-        assert i not in nbr_idx[i].tolist()

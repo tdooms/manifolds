@@ -5,7 +5,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from autoencoders.utils import Activations, write_shards
+from bae.utils import Activations, write_shards
 
 
 def fake_source(n_steps: int, batch: int = 4, dim: int = 8):

@@ -1,184 +1,388 @@
 """Train an autoencoder on a pre-extracted activation cache.
 
-    uv run train activations=data/activations/qwen3.5-0.8b-l18-mlp  # required
-    uv run train --multirun autoencoder.alpha=0.0,0.1,0.5       # Hydra sweep
+Examples:
 
-``cfg.activations`` must point at a directory built by ``uv run extract`` (text) or
-``uv run extract-vision`` (vision); the manifest is validated against ``model_name``,
-``layer``, ``hook``, ``data.name``, ``data.subset``, ``data.sequence_length`` and any
-mismatch crashes immediately. There is no fall-through.
+    uv run train activations=data/activations/qwen3.5-0.8b-l18-mlp
+    uv run train --multirun autoencoder.alpha=0.0,0.1,0.5
 
-Saves to ``artifacts/weights/<model_short>-l<NN>-<hook>/<ae.name>/``. A sibling ``source.json``
-records ``model_name`` / ``layer`` / ``hook`` so the dashboard can find the matching cache.
+The cache manifest is checked against the requested model/layer/hook/data
+settings before training starts.
 """
+
 import json
 import os
 import pathlib
 import shutil
+from collections.abc import Iterable, Mapping
 
 import hydra
 import torch
 import wandb
 from omegaconf import DictConfig, OmegaConf
+from torch import Tensor
 from torch.backends import opt_einsum
+from torch.nn.utils import parametrize
 from tqdm import tqdm
 
 from bae import WEIGHTS, Autoencoder
 from bae.aurora import Aurora
-from bae.cp_aurora import CPAurora, CPAuroraDiagonal, CPAuroraSym, CPMuon
+from bae.composite import balance_cp_gauge_
+from bae.cp_aurora import CPAurora, CPAuroraDiagonal, CPAuroraSym
 from bae.utils import Activations, Sparsifier
 
-_HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")                            # required only when cfg.push_to_hub
+_HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")
+_CP_OPTIMIZERS = {
+    "cpaurora": CPAurora,
+    "cpaurora_diag": CPAuroraDiagonal,
+    "cpaurora_sym": CPAuroraSym,
+}
 
 
-@hydra.main(config_path="conf", config_name="train", version_base=None)
-def main(cfg: DictConfig) -> None:
-    opt_einsum.strategy = "auto-hq"
-    torch.manual_seed(cfg.seed)                                             # AE init + any torch-side randomness
+def _has_cp_factors(autoencoder: Autoencoder) -> bool:
+    return autoencoder.composition is not None and hasattr(autoencoder, "left") and hasattr(autoencoder, "right")
 
+
+def _scale_solve_mode(value) -> str:
+    if isinstance(value, bool):
+        return "both" if value else "none"
+    if value is None:
+        return "none"
+
+    text = str(value).lower().replace("-", "_")
+    aliases = {
+        "0": "none",
+        "false": "none",
+        "no": "none",
+        "none": "none",
+        "off": "none",
+        "1": "both",
+        "true": "both",
+        "yes": "both",
+        "on": "both",
+        "both": "both",
+        "all": "both",
+        "step": "step",
+        "steps": "step",
+        "batch": "step",
+        "per_batch": "step",
+        "per_step": "step",
+        "every_step": "step",
+        "final": "final",
+        "save": "final",
+        "save_only": "final",
+        "final_only": "final",
+    }
+    if text not in aliases:
+        expected = ", ".join(sorted({"none", "final", "step", "both"}))
+        raise ValueError(f"unknown cp_scale_solve={value!r}; expected one of: {expected}")
+    return aliases[text]
+
+
+def _as_float(value) -> float:
+    if isinstance(value, Tensor):
+        return value.detach().float().item()
+    return float(value)
+
+
+def _total_norm(tensors: Iterable[Tensor | None]) -> float:
+    present = [t for t in tensors if t is not None]
+    return torch.nn.utils.get_total_norm(present).item() if present else 0.0
+
+
+def _save_base(cfg: DictConfig) -> str:
     short = cfg.model_name.lower().split("/")[-1]
-    save_base = f"{short}-l{cfg.layer:02d}-{cfg.hook}"
-    target_tokens = cfg.data.batch_size * cfg.data.sequence_length
+    return f"{short}-l{cfg.layer:02d}-{cfg.hook}"
 
+
+def _load_cache(cfg: DictConfig) -> tuple[Activations, int, torch.dtype]:
     cache = Activations(
-        path=pathlib.Path(cfg.activations),                                 # Hydra MISSING → raises if unset
-        model_name=cfg.model_name, layer=cfg.layer, hook=cfg.hook,
-        dataset=cfg.data.name, subset=cfg.data.subset,
-        seq_len=cfg.data.sequence_length, batch_size=cfg.data.batch_size,
-    )
-    needed = cfg.steps * target_tokens
-    assert cache.total_tokens >= needed, (
-        f"cache at {cache.path} has {cache.total_tokens:,} tokens, need {needed:,} "
-        f"(steps={cfg.steps} × batch={cfg.data.batch_size} × seq={cfg.data.sequence_length}). "
-        f"Re-extract with more steps."
-    )
-    peek_acts, *_ = next(iter(cache))                                       # validates manifest + reads dtype
-    d_model = peek_acts.shape[-1]
-    dtype = peek_acts.dtype
-
-    autoencoder = Autoencoder.from_config(
-        d_model=d_model,
-        **OmegaConf.to_container(cfg.autoencoder, resolve=True),
-    ).cuda().type(dtype)
-
-    save_dir = WEIGHTS / save_base / autoencoder.name
-    assert not (save_dir / "model.safetensors").exists(), (
-        f"weights already exist at {save_dir}/model.safetensors. Refusing to overwrite — "
-        f"delete the directory or change `autoencoder.tags=` to differentiate this run."
+        path=pathlib.Path(cfg.activations),
+        model_name=cfg.model_name,
+        layer=cfg.layer,
+        hook=cfg.hook,
+        dataset=cfg.data.name,
+        subset=cfg.data.subset,
+        seq_len=cfg.data.sequence_length,
+        batch_size=cfg.data.batch_size,
     )
 
-    # Every AE parameter is a 2-D ``nn.Linear(bias=False)`` weight → one optimizer suffices.
-    # Aurora = Muon + row-norm uniformisation; isotropic leverage is the right fit for
-    # the density penalty (applied from step 0 without warmup).
-    params = list(autoencoder.parameters())
-    cp_kinds = {"cpaurora", "cpaurora_diag", "cpaurora_sym", "cpmuon"}
-    if cfg.optimizer in cp_kinds and autoencoder.config.kind in ("composite", "quadratic"):
-        # CP-aware optimizers on (L, R_W) + Aurora on C. WD on (L, R_W) is 0 by
-        # default — factorwise WD on CP storage is not gauge-invariant; see
-        # cp_aurora.py docstring.
-        #
-        # cpmuon: plain Muon polar in the storage M-metric on (L, R_W), with
-        # per-step gauge canonicalisation (‖l_a‖ = ‖r_a‖ = 1, C absorbs scale).
-        # Aurora is redundant on (L, R_W) once gauge is fixed — the row-uniform
-        # invariant is enforced exactly by the rebalance. Aurora remains on C.
-        # ORDER MATTERS: aurora-on-C.step() must run BEFORE cpmuon.step() so
-        # the rebalance acts on post-step parameters.
-        #
-        # cpaurora / cpaurora_diag / cpaurora_sym: pre-gauge-fix variants kept
-        # as ablations. They use Aurora's row-uniform polar inside the same
-        # M-metric sandwich.
-        L_p, R_p = autoencoder.left.weight, autoencoder.right.weight
-        c_mod = autoencoder.composition
-        aux = Aurora([c_mod.weight], lr=cfg.muon_lr, weight_decay=cfg.muon_wd)
-        if cfg.optimizer == "cpmuon":
-            cp = CPMuon(L_p, R_p, c_module=c_mod, c_optimizer=aux,
-                        lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
-                        eps_M_rel=cfg.cp_aurora_eps_M_rel)
-            optimizers = [aux, cp]                                              # aurora-on-C FIRST, then cpmuon
-        elif cfg.optimizer == "cpaurora":
-            cp = CPAurora(L_p, R_p, c_module=c_mod,
-                          lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
-                          eps_M_rel=cfg.cp_aurora_eps_M_rel,
-                          pp_iterations=cfg.cp_aurora_pp_iterations,
-                          pp_beta=cfg.cp_aurora_pp_beta)
-            optimizers = [cp, aux]
-        elif cfg.optimizer == "cpaurora_sym":
-            cp = CPAuroraSym(L_p, R_p, c_module=c_mod,
-                             lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
-                             eps_M_rel=cfg.cp_aurora_eps_M_rel,
-                             pp_iterations=cfg.cp_aurora_pp_iterations,
-                             pp_beta=cfg.cp_aurora_pp_beta)
-            optimizers = [cp, aux]
-        else:
-            cp = CPAuroraDiagonal(L_p, R_p, c_module=c_mod,
-                                  lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
-                                  eps_M_rel=cfg.cp_aurora_eps_M_rel,
-                                  pp_iterations=cfg.cp_aurora_pp_iterations,
-                                  pp_beta=cfg.cp_aurora_pp_beta)
-            optimizers = [cp, aux]
-    else:
-        optimizers = [Aurora(params, lr=cfg.muon_lr, weight_decay=cfg.muon_wd)]
-
-    sparsifier = Sparsifier(autoencoder.sparsify, support=cfg.sparsifier.support, total_steps=cfg.steps,
-                            warmup=cfg.sparsifier.warmup, finetune=cfg.sparsifier.finetune,
-                            row_floor=cfg.sparsifier.row_floor)
-
-    run_name = f"{save_base}-{autoencoder.name}"
-    run = (wandb.init(project=cfg.project, name=run_name, dir="data/logs",
-                      config=OmegaConf.to_container(cfg, resolve=True))
-           if cfg.project else None)
-
-    progress = tqdm(zip(range(cfg.steps), cache, strict=False), total=cfg.steps)  # cache exhaustion ends training early
-    device = next(autoencoder.parameters()).device
-
-    for step, (acts, *_) in progress:                                       # provenance ignored at train time
-        acts = acts.to(device, non_blocking=True)
-        loss, metrics = autoencoder.loss_fn(acts)
-        assert torch.isfinite(loss), f"step {step}: non-finite loss = {loss.item()}"
-
-        for opt in optimizers:
-            opt.zero_grad()
-        loss.backward()
-        snapshots = [p.detach().clone() for p in params] if run else []
-        for opt in optimizers:
-            opt.step()
-        sparsifier.step()
-
-        progress.set_description(
-            f"loss = {loss:.5f} | mse = {metrics['mse']:.5f} | support = {sparsifier.support:.3f}"
+    target_tokens = int(cfg.data.batch_size) * int(cfg.data.sequence_length)
+    needed = int(cfg.steps) * target_tokens
+    if cache.total_tokens < needed:
+        raise RuntimeError(
+            f"cache at {cache.path} has {cache.total_tokens:,} tokens, need {needed:,} "
+            f"(steps={cfg.steps} x batch={cfg.data.batch_size} x seq={cfg.data.sequence_length}). "
+            "Re-extract with more steps."
         )
-        if run:
-            upd_sq = sum(((p - s).pow(2).sum() for p, s in zip(params, snapshots, strict=True)),
-                         start=torch.zeros((), device=device))
-            run.log({f"train/{k}": v for k, v in metrics.items()} | {
-                "train/loss":          loss.item(),
-                "train/learning_rate": optimizers[0].param_groups[0]["lr"],
-                "train/support":       sparsifier.support,
-                "train/grad_norm":     torch.nn.utils.get_total_norm([p.grad for p in params]).item(),
-                "train/weight_norm":   torch.nn.utils.get_total_norm([p.data for p in params]).item(),
-                "train/upd_fnorm":     upd_sq.sqrt().item(),
-            }, step=step, commit=True)
 
-    sparsifier.freeze()
+    try:
+        peek_acts, *_ = next(iter(cache))
+    except StopIteration as exc:
+        raise RuntimeError(f"cache at {cache.path} has no activation batches") from exc
+    return cache, peek_acts.shape[-1], peek_acts.dtype
+
+
+def _build_autoencoder(cfg: DictConfig, *, d_model: int, dtype: torch.dtype) -> tuple[Autoencoder, dict[str, float]]:
+    ae_cfg = OmegaConf.to_container(cfg.autoencoder, resolve=True)
+    if not isinstance(ae_cfg, Mapping):
+        raise TypeError("cfg.autoencoder must resolve to a mapping")
+
+    autoencoder = Autoencoder.from_config(d_model=d_model, **ae_cfg)
+    init_metrics = {}
+    if cfg.cp_gauge_init and _has_cp_factors(autoencoder):
+        init_metrics = balance_cp_gauge_(
+            autoencoder.left.weight.data,
+            autoencoder.right.weight.data,
+            autoencoder.composition.weight.data,
+        )
+    return autoencoder.cuda().type(dtype), init_metrics
+
+
+def _build_optimizers(cfg: DictConfig, autoencoder: Autoencoder, params: list[Tensor]) -> list[torch.optim.Optimizer]:
+    if cfg.optimizer == "aurora":
+        return [Aurora(params, lr=cfg.muon_lr, weight_decay=cfg.muon_wd)]
+
+    cp_cls = _CP_OPTIMIZERS.get(str(cfg.optimizer))
+    if cp_cls is None:
+        expected = ", ".join(["aurora", *_CP_OPTIMIZERS])
+        raise ValueError(f"unknown optimizer={cfg.optimizer!r}; expected one of: {expected}")
+    if not _has_cp_factors(autoencoder):
+        raise ValueError(
+            f"optimizer={cfg.optimizer!r} is only valid for CP-factorized autoencoders; "
+            f"got kind={autoencoder.config.kind!r}"
+        )
+
+    composition = autoencoder.composition
+    cp = cp_cls(
+        autoencoder.left.weight,
+        autoencoder.right.weight,
+        c_module=composition,
+        lr=cfg.muon_lr,
+        weight_decay=cfg.cp_aurora_wd_lr,
+        eps_M_rel=cfg.cp_aurora_eps_M_rel,
+        pp_iterations=cfg.cp_aurora_pp_iterations,
+        pp_beta=cfg.cp_aurora_pp_beta,
+    )
+    aux = Aurora([composition.weight], lr=cfg.muon_lr, weight_decay=cfg.muon_wd)
+    return [cp, aux]
+
+
+def _build_sparsifier(cfg: DictConfig, autoencoder: Autoencoder) -> Sparsifier:
+    s = cfg.sparsifier
+    return Sparsifier(
+        autoencoder.sparsify,
+        support=s.support,
+        total_steps=cfg.steps,
+        warmup=s.warmup,
+        finetune=s.finetune,
+        row_floor=s.row_floor,
+        schedule=s.schedule,
+        tail_support=s.tail_support,
+        tail_fraction=s.tail_fraction,
+        smooth_log_gamma=s.smooth_log_gamma,
+    )
+
+
+def _maybe_solve_scale(autoencoder: Autoencoder, acts: Tensor, *, mode: str, modes: set[str]) -> dict[str, float]:
+    if mode in modes and hasattr(autoencoder, "solve_composition_scale_"):
+        return autoencoder.solve_composition_scale_(acts)
+    return {}
+
+
+@torch.no_grad()
+def _cp_train_metrics(autoencoder: Autoencoder) -> dict[str, float]:
+    if not _has_cp_factors(autoencoder):
+        return {}
+
+    C = autoencoder.composition.weight.detach().float()
+    L = autoencoder.left.weight.detach().float()
+    R = autoencoder.right.weight.detach().float()
+    c_col_norm = C.norm(dim=0)
+    l_norm = L.norm(dim=1)
+    r_norm = R.norm(dim=1)
+    c_param = (
+        autoencoder.composition.parametrizations.weight.original
+        if parametrize.is_parametrized(autoencoder.composition, "weight")
+        else autoencoder.composition.weight
+    )
+    c_grad = c_param.grad
+    return {
+        "train/c_norm": C.norm().item(),
+        "train/c_grad_norm": c_grad.detach().float().norm().item() if c_grad is not None else 0.0,
+        "train/c_active_col_frac": (c_col_norm > 0).float().mean().item(),
+        "train/c_col_norm_mean": c_col_norm.mean().item(),
+        "train/l_row_norm_mean": l_norm.mean().item(),
+        "train/r_row_norm_mean": r_norm.mean().item(),
+        "train/lr_balance_max_abs": (l_norm - r_norm).abs().max().item(),
+    }
+
+
+def _update_norm(params: list[Tensor], snapshots: list[Tensor], *, device: torch.device) -> float:
+    upd_sq = torch.zeros((), device=device)
+    for p, before in zip(params, snapshots, strict=True):
+        upd_sq = upd_sq + (p.detach() - before).pow(2).sum()
+    return upd_sq.sqrt().item()
+
+
+def _log_step(
+    run,
+    *,
+    step: int,
+    autoencoder: Autoencoder,
+    metrics: Mapping[str, object],
+    scale_metrics: Mapping[str, float],
+    train_metrics: Mapping[str, float],
+) -> None:
+    if not run:
+        return
+    payload = {f"train/{key}": _as_float(value) for key, value in metrics.items()}
+    payload.update(train_metrics)
+    payload.update({f"train/{key}": value for key, value in scale_metrics.items()})
+    payload.update(_cp_train_metrics(autoencoder))
+    run.log(payload, step=step, commit=True)
+
+
+def _save_and_publish(
+    cfg: DictConfig,
+    *,
+    autoencoder: Autoencoder,
+    save_base: str,
+    save_dir: pathlib.Path,
+    run,
+    final_scale_metrics: Mapping[str, float],
+) -> None:
     saved = autoencoder.save(save_dir)
-    (saved / "source.json").write_text(json.dumps(
-        {"model_name": cfg.model_name, "layer": cfg.layer, "hook": cfg.hook}, indent=2))
+    source = {"model_name": cfg.model_name, "layer": cfg.layer, "hook": cfg.hook}
+    (saved / "source.json").write_text(json.dumps(source, indent=2))
+
     if cfg.push_to_hub:
-        assert _HF_REPO_FMT, "set BAE_HF_REPO_FMT (e.g. '<your-org>/{base}-scope') to push_to_hub"
+        if not _HF_REPO_FMT:
+            raise RuntimeError("set BAE_HF_REPO_FMT (e.g. '<your-org>/{base}-scope') to push_to_hub")
         autoencoder.push(saved, repo=_HF_REPO_FMT.format(base=save_base))
-    if cfg.promote:                                                         # immutable privileged copy
+
+    if cfg.promote:
         dst = WEIGHTS / save_base / "production" / autoencoder.name
         if dst.exists():
             shutil.rmtree(dst)
         shutil.copytree(saved, dst)
 
-    if run:
-        artifact = wandb.Artifact(autoencoder.name, type="autoencoder",
-                                  metadata=vars(autoencoder.config) | {
-                                      "model_name": cfg.model_name, "layer": cfg.layer, "hook": cfg.hook})
-        artifact.add_dir(str(saved))
-        run.log_artifact(artifact)
-        run.finish()
+    if not run:
+        return
+    for key, value in final_scale_metrics.items():
+        run.summary[f"final/{key}"] = value
+    artifact = wandb.Artifact(
+        autoencoder.name,
+        type="autoencoder",
+        metadata=vars(autoencoder.config) | source,
+    )
+    artifact.add_dir(str(saved))
+    run.log_artifact(artifact)
+    run.finish()
+
+
+@hydra.main(config_path="conf", config_name="train", version_base=None)
+def main(cfg: DictConfig) -> None:
+    opt_einsum.strategy = "auto-hq"
+    torch.manual_seed(cfg.seed)
+
+    save_base = _save_base(cfg)
+    cache, d_model, dtype = _load_cache(cfg)
+    autoencoder, init_metrics = _build_autoencoder(cfg, d_model=d_model, dtype=dtype)
+
+    save_dir = WEIGHTS / save_base / autoencoder.name
+    if (save_dir / "model.safetensors").exists():
+        raise FileExistsError(
+            f"weights already exist at {save_dir}/model.safetensors. "
+            "Delete the directory or change `autoencoder.tags=` to differentiate this run."
+        )
+
+    params = list(autoencoder.parameters())
+    optimizers = _build_optimizers(cfg, autoencoder, params)
+    sparsifier = _build_sparsifier(cfg, autoencoder)
+    scale_solve_mode = _scale_solve_mode(cfg.cp_scale_solve)
+
+    run = None
+    if cfg.project:
+        run = wandb.init(
+            project=cfg.project,
+            name=f"{save_base}-{autoencoder.name}",
+            dir="data/logs",
+            config=OmegaConf.to_container(cfg, resolve=True),
+        )
+        for key, value in init_metrics.items():
+            run.summary[f"init/{key}"] = value
+
+    device = next(autoencoder.parameters()).device
+    progress = tqdm(zip(range(cfg.steps), cache, strict=False), total=cfg.steps)
+    last_acts = None
+
+    for step, (acts, *_) in progress:
+        sparsifier.step(optimizers)
+        acts = acts.to(device, non_blocking=True)
+        last_acts = acts
+
+        scale_metrics = _maybe_solve_scale(
+            autoencoder,
+            acts,
+            mode=scale_solve_mode,
+            modes={"step", "both"},
+        )
+        loss, metrics = autoencoder.loss_fn(acts)
+        if not torch.isfinite(loss):
+            raise FloatingPointError(f"step {step}: non-finite loss = {loss.item()}")
+
+        for opt in optimizers:
+            opt.zero_grad()
+        loss.backward()
+
+        snapshots = [p.detach().clone() for p in params] if run else []
+        for opt in optimizers:
+            opt.step()
+        sparsifier.project(optimizers)
+
+        progress.set_description(
+            f"loss = {_as_float(loss):.5f} | "
+            f"mse = {_as_float(metrics['mse']):.5f} | "
+            f"support = {sparsifier.support:.3f}"
+        )
+
+        train_metrics = {}
+        if run:
+            train_metrics = {
+                "train/loss": loss.item(),
+                "train/learning_rate": optimizers[0].param_groups[0]["lr"],
+                "train/support": sparsifier.support,
+                "train/grad_norm": _total_norm(p.grad for p in params),
+                "train/weight_norm": _total_norm(p.data for p in params),
+                "train/upd_fnorm": _update_norm(params, snapshots, device=device),
+            }
+        _log_step(
+            run,
+            step=step,
+            autoencoder=autoencoder,
+            metrics=metrics,
+            scale_metrics=scale_metrics,
+            train_metrics=train_metrics,
+        )
+
+    if last_acts is None:
+        raise RuntimeError("training produced no batches")
+
+    sparsifier.freeze()
+    final_scale_metrics = _maybe_solve_scale(
+        autoencoder,
+        last_acts,
+        mode=scale_solve_mode,
+        modes={"final", "step", "both"},
+    )
+    _save_and_publish(
+        cfg,
+        autoencoder=autoencoder,
+        save_base=save_base,
+        save_dir=save_dir,
+        run=run,
+        final_scale_metrics=final_scale_metrics,
+    )
 
 
 if __name__ == "__main__":
