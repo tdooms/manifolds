@@ -126,7 +126,7 @@ Layer sweeps, α-sweeps, privileged checkpoints, Aurora optimizer comparison —
 - **No CWD-relative artifacts.** `WEIGHTS` / `ACTIVATIONS` / `MANIFOLDS` are anchored to the repo root; commands work from any subdir.
 - **`workspace/transient/`** holds one-off scripts. Anything repeated belongs in [src/bae/cli/](src/bae/cli/) as a `uv run` command.
 - **`artifacts/paper/figures/transient/`** holds throw-away PNGs from those scripts. If a plot proves worth keeping, promote it to a `src/bae/figures/<name>.py` module so it joins `artifacts/paper/figures/{pdf,png}/` and is regenerable from cached `compute()`.
-- **`artifacts/reports/`** is tracked; everything else under `artifacts/` is gitignored.
+- **`artifacts/reports/`** is tracked: distilled audit and design notes. Single-experiment logs (Hypothesis / Method / Result / Learning / Surprises) live one drawer over at [artifacts/experiments/](artifacts/experiments/); template at [artifacts/experiments/_template/](artifacts/experiments/_template/). Everything else under `artifacts/` is gitignored.
 
 ## Repository layout
 

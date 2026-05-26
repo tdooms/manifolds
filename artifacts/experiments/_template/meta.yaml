@@ -1,0 +1,34 @@
+# Run provenance sidecar. One per concluded run. `git_dirty: true` is a red flag —
+# do not cite results from a dirty tree. Re-run from a clean commit instead.
+
+run_id: <YYYY-MM-DD-short-slug>             # matches the directory / log.md name
+status: succeeded | failed | inconclusive | abandoned
+
+git_commit: <full-sha>
+git_dirty: false
+branch: <branch-name>
+
+# What was run
+script: <e.g. workspace/research/muon_cpd.py, or "uv run train ...">
+config:                                      # resolved Hydra config or inline kwargs
+  base_model: <e.g. qwen3.5-0.8b>
+  layer: <int>
+  hook: <e.g. mlp>
+  kind: <atomic | composite | quadratic | baseline | symcomposite | ...>
+  d_model: <int>
+  d_hidden: <int | null>
+  d_latent: <int>
+  alpha: <float>
+  k: <int | null>                            # baseline only
+  steps: <int>
+  batch_size: <int>
+  optimizer: <muon | adamw | aurora | cp_aurora>
+  seed: <int>
+
+# Pointers to artefacts
+wandb_url: <https://wandb.ai/...>            # live dashboard, durable index
+weights: <artifacts/weights/.../>            # null if not promoted
+metrics_parquet: <relative path or null>     # the queryable sink alongside wandb
+
+# Free-form
+notes: <one paragraph, optional>

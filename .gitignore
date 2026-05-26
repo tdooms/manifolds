@@ -8,10 +8,12 @@
 /uv.lock
 /test-results
 
-# artifacts/ — everything ignored except tracked reports and the paper-companion README
+# artifacts/ — everything ignored except tracked reports, experiment logs, and the paper-companion README
 /artifacts/*
 !/artifacts/reports/
 !/artifacts/reports/**
+!/artifacts/experiments/
+!/artifacts/experiments/**
 !/artifacts/paper/
 /artifacts/paper/*
 !/artifacts/paper/README.md
