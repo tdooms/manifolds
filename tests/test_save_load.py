@@ -28,43 +28,63 @@ def test_save_load_roundtrip(tmp_path, device, kind):
     assert ae.name == rebuilt.name == folder.name                            # name round-trips through save/load
 
 
-def test_from_path_translates_legacy_topk_alias_and_drops_provenance_fields(tmp_path):
-    """Pre-``bae`` checkpoints used ``kind="topk"`` and inlined ``layer`` / ``hook`` /
-    ``model_name`` provenance into ``config.json``. ``_kind_aliases`` rewrites the kind
-    and ``_legacy_config_fields`` drops the extras so the rebuild round-trips to Baseline."""
-    ae = Autoencoder.from_config(kind="baseline", d_model=8, d_latent=16, alpha=0.0, k=4)
-    folder = tmp_path / "legacy"
+def _write_legacy_checkpoint(folder, ae, extras):
+    """Helper: stage a pre-bae checkpoint with kind="topk" + inlined provenance."""
     folder.mkdir()
     save_model(ae, folder / "model.safetensors")
     (folder / "config.json").write_text(json.dumps({
         "kind": "topk",                                 # pre-rename name → aliases to "baseline"
         "d_model": 8, "d_latent": 16, "alpha": 0.0, "k": 4, "tags": [], "tiles": 1,
-        "layer": 12, "hook": "mlp", "model_name": "qwen3.5-0.8b",  # legacy provenance
+        **extras,
     }))
+
+
+def test_from_path_aliases_topk_and_captures_legacy_provenance(tmp_path):
+    """Pre-``bae`` checkpoints used ``kind="topk"`` and inlined ``layer`` / ``hook`` /
+    ``model_name`` into ``config.json``. ``from_path`` aliases the kind and attaches the
+    legacy fields to the in-memory AE — read-only on disk so ``from_hub`` doesn't mutate
+    HuggingFace's snapshot cache and parallel ``from_path`` calls don't race."""
+    ae = Autoencoder.from_config(kind="baseline", d_model=8, d_latent=16, alpha=0.0, k=4)
+    folder = tmp_path / "legacy"
+    _write_legacy_checkpoint(folder, ae, {"layer": 12, "hook": "mlp", "model_name": "qwen3.5-0.8b"})
 
     rebuilt = Autoencoder.from_path(folder)
 
     assert rebuilt.config.kind == "baseline"
     assert rebuilt.config.k == 4
-    # Legacy provenance is preserved into a sibling source.json rather than dropped.
-    source = json.loads((folder / "source.json").read_text())
-    assert source == {"layer": 12, "hook": "mlp", "model_name": "qwen3.5-0.8b"}
+    assert rebuilt._legacy_provenance == {"layer": 12, "hook": "mlp", "model_name": "qwen3.5-0.8b"}
+    assert not (folder / "source.json").exists()                              # from_path is read-only
 
 
-def test_from_path_preserves_existing_source_json(tmp_path):
-    """If the directory already has a ``source.json``, ``from_path`` does not overwrite
-    it — the writer is one-shot migration, not a continuous sync."""
+def test_save_writes_source_json_from_captured_legacy_provenance(tmp_path):
+    """When an AE loaded from a legacy directory is saved, save() writes the captured
+    provenance into a sibling source.json at the new location — preserving LM provenance
+    across the from_path → save round-trip."""
     ae = Autoencoder.from_config(kind="baseline", d_model=8, d_latent=16, alpha=0.0, k=4)
-    folder = tmp_path / "current"
-    folder.mkdir()
-    save_model(ae, folder / "model.safetensors")
-    (folder / "config.json").write_text(json.dumps({
-        "kind": "baseline", "d_model": 8, "d_latent": 16, "alpha": 0.0, "k": 4,
-        "tags": [], "tiles": 1, "layer": 99, "hook": "stale",                     # contradict source.json
-    }))
+    legacy = tmp_path / "legacy"
+    _write_legacy_checkpoint(legacy, ae, {"layer": 12, "hook": "mlp", "model_name": "qwen3.5-0.8b"})
+
+    rebuilt = Autoencoder.from_path(legacy)
+    out = tmp_path / "out"
+    rebuilt.save(out)
+
+    assert json.loads((out / "source.json").read_text()) == {
+        "layer": 12, "hook": "mlp", "model_name": "qwen3.5-0.8b",
+    }
+
+
+def test_save_does_not_overwrite_existing_source_json(tmp_path):
+    """If the target directory already has a ``source.json``, ``save`` leaves it alone —
+    the in-memory legacy fields don't clobber a curator-installed canonical file."""
+    ae = Autoencoder.from_config(kind="baseline", d_model=8, d_latent=16, alpha=0.0, k=4)
+    legacy = tmp_path / "legacy"
+    _write_legacy_checkpoint(legacy, ae, {"layer": 99, "hook": "stale"})
+
+    rebuilt = Autoencoder.from_path(legacy)
+    out = tmp_path / "out"
+    out.mkdir()
     canonical = {"layer": 12, "hook": "mlp", "model_name": "qwen3.5-0.8b"}
-    (folder / "source.json").write_text(json.dumps(canonical))
+    (out / "source.json").write_text(json.dumps(canonical))
+    rebuilt.save(out)
 
-    Autoencoder.from_path(folder)
-
-    assert json.loads((folder / "source.json").read_text()) == canonical
+    assert json.loads((out / "source.json").read_text()) == canonical

@@ -36,7 +36,7 @@ All notable changes to `bae` are documented in this file. Format follows [Keep a
 ### Fixed
 - `Autoencoder.push` now uploads to repo root (was: nested under `folder.name`) so `push(folder, repo)` + `from_path(repo)` round-trip.
 - `bae` no longer mutates `torch.backends.opt_einsum.strategy` globally on import; the setter moved into the methods that need the "auto-hq" path.
-- Pre-bae checkpoints with `"kind": "topk"` no longer KeyError on `from_path`: `_kind_aliases = {"topk": "baseline"}` rewrites at load time. Legacy `Config` fields `layer` / `hook` / `model_name` are split out into a sibling `source.json` on first load (idempotent — if `source.json` already exists, the on-disk file wins), so no round-trip through `from_path → save` destroys LM provenance. The TopK→Baseline weight-schema change (old `offset` parameter retired) is not bridged — old TopK checkpoints surface a specific `RuntimeError` on state-dict load and need re-training.
+- Pre-bae checkpoints with `"kind": "topk"` no longer KeyError on `from_path`: `_kind_aliases = {"topk": "baseline"}` rewrites at load time. Legacy `Config` fields `layer` / `hook` / `model_name` get captured on the in-memory AE as `_legacy_provenance` and written out as a sibling `source.json` only when `save()` is next called (idempotent — if `source.json` already exists at the target, the on-disk file wins). `from_path` stays read-only, so `from_hub` doesn't mutate HuggingFace's snapshot cache and parallel loaders don't race on a shared folder. The TopK→Baseline weight-schema change (old `offset` parameter retired) is not bridged — old TopK checkpoints surface a specific `RuntimeError` on state-dict load and need re-training.
 
 ## [0.1.0] — pre-release
 Initial paper-companion shape, not yet on PyPI.

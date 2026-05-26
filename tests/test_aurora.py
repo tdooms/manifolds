@@ -15,7 +15,7 @@ from bae.aurora import Aurora, aurora, polar
 
 
 @given(m=st.integers(min_value=64, max_value=2048),
-       n=st.integers(min_value=1, max_value=512),
+       n=st.integers(min_value=2, max_value=512),                 # n=1 trivialises Gram = 1 even for M/‖M‖
        seed=st.integers(min_value=0, max_value=2**31 - 1))
 @settings(deadline=None, max_examples=30)
 def test_polar_orthogonal_columns(m, n, seed):
