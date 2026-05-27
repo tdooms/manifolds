@@ -135,10 +135,36 @@ def _build_autoencoder(cfg: DictConfig, *, d_model: int, dtype: torch.dtype) -> 
 def _build_optimizers(cfg: DictConfig, autoencoder: Autoencoder, params: list[Tensor]) -> list[torch.optim.Optimizer]:
     if cfg.optimizer == "aurora":
         return [Aurora(params, lr=cfg.muon_lr, weight_decay=cfg.muon_wd)]
+    if cfg.optimizer in ("cpaurora", "cpaurora_diag", "cpaurora_sym"):
+        if not _has_cp_factors(autoencoder):
+            raise ValueError(
+                f"optimizer={cfg.optimizer!r} is only valid for CP-factorized autoencoders; "
+                f"got kind={autoencoder.config.kind!r}"
+            )
+        # Lazy import: research-grade CP-factor optimizers live outside the canonical
+        # surface, in workspace/research/cp_aurora.py. Wired in here on the autoresearch
+        # branch only — canonical cp-aurora branch raises on these optimizer names.
+        from workspace.research.cp_aurora import CPAurora, CPAuroraDiagonal, CPAuroraSym
+        cp_cls = {
+            "cpaurora": CPAurora,
+            "cpaurora_diag": CPAuroraDiagonal,
+            "cpaurora_sym": CPAuroraSym,
+        }[cfg.optimizer]
+        composition = autoencoder.composition
+        cp = cp_cls(
+            autoencoder.left.weight,
+            autoencoder.right.weight,
+            c_module=composition,
+            lr=cfg.muon_lr,
+            weight_decay=cfg.cp_aurora_wd_lr,
+            eps_M_rel=cfg.cp_aurora_eps_M_rel,
+            pp_iterations=cfg.cp_aurora_pp_iterations,
+            pp_beta=cfg.cp_aurora_pp_beta,
+        )
+        aux = Aurora([composition.weight], lr=cfg.muon_lr, weight_decay=cfg.muon_wd)
+        return [cp, aux]
     raise ValueError(
-        f"unknown optimizer={cfg.optimizer!r}; canonical train.py supports `aurora` only. "
-        f"Research-grade CP-factor optimizers (CPAurora / CPAuroraDiagonal / CPAuroraSym) "
-        f"live in workspace/research/cp_aurora.py and are wired in by the autoresearch harness."
+        f"unknown optimizer={cfg.optimizer!r}; expected one of: aurora, cpaurora, cpaurora_diag, cpaurora_sym."
     )
 
 

@@ -34,11 +34,17 @@ muon_lr: 0.03              # Aurora learning rate; name kept for old sweep compa
 muon_wd: 1.0e-3            # tail-trimmer on Aurora's polar-style updates (singular values ≈ 1, ‖p‖ grows unchecked otherwise)
 seed: 0                    # streaming dataset shuffle + cache shuffle buffer
 
-# Optimizer choice. `aurora` is the only canonical option — official Aurora on
-# all params. Research-grade CP-factor optimizers (CPAurora / CPAuroraDiagonal /
-# CPAuroraSym) live in workspace/research/cp_aurora.py and are wired in by the
-# autoresearch harness, not by canonical train.py.
+# Optimizer choice. `aurora` is the canonical default — official Aurora on all
+# params. The `cpaurora*` variants (CPAurora / CPAuroraDiagonal / CPAuroraSym)
+# are wired in via a lazy import from `workspace/research/cp_aurora.py` and are
+# available on the autoresearch branch only (on cp-aurora canonical they raise
+# ValueError). The `cp_aurora_*` fields below configure those variants.
 optimizer: aurora
+cp_aurora_eps_M_rel: 1.0e-2     # relative ridge on the (R, R) block metric, with hard floor 1e-6
+cp_aurora_pp_iterations: 2      # Aurora projection iterations (Tilde canonical: 2)
+cp_aurora_pp_beta: 0.5          # Aurora EMA damping on row-leverage preconditioner (Tilde canonical: 0.5)
+cp_aurora_wd_lr: 0.0            # WD on (L, R_W). Default 0 — factorwise WD on CP storage is not
+                                # gauge-invariant. CP-Aurora is research-only.
 cp_gauge_init: true             # one-shot minimum-norm CP gauge; preserves represented function
 cp_scale_solve: final           # none/final/step/both; final-only avoids minibatch scale jitter
 
