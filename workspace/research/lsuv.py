@@ -19,7 +19,7 @@ preserved. ``offset`` is also untouched. One pass suffices — the bilinear is
 exactly degree-2 homogeneous in the row scales, so no iteration is needed.
 
 Usage:
-    >>> from bae.utils.lsuv import lsuv_init
+    >>> from workspace.research.lsuv import lsuv_init
     >>> acts, *_ = next(iter(cache))
     >>> lsuv_init(autoencoder, acts.to(device))
 """

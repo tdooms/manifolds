@@ -182,11 +182,7 @@ def _load_cache(folder: pathlib.Path) -> dict[str, Any]:
     path = folder / "metrics.json"
     if not path.exists():
         return {}
-    try:
-        return json.loads(path.read_text())
-    except json.JSONDecodeError as exc:
-        logger.warning(f"ignoring invalid cache at {path}: {exc}")
-        return {}
+    return json.loads(path.read_text())
 
 
 def _base_cache(meta: dict[str, Any]) -> dict[str, Any]:

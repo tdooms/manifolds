@@ -41,13 +41,6 @@ def _centered_targets(x: torch.Tensor) -> torch.Tensor:
     return xx - xx.mean(dim=0, keepdim=True)
 
 
-def _sym_mse(ae, x: torch.Tensor) -> torch.Tensor:
-    x = x / x.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-    latent = ae.encode(x)
-    recon_sq, cross, target = ae.reconstruction(latent, x)
-    return (recon_sq - 2 * cross + target).mean()
-
-
 def _mse(ae, x: torch.Tensor) -> torch.Tensor:
     x = x / x.norm(dim=-1, keepdim=True).clamp_min(1e-6)
     latent = ae.encode(x)
@@ -166,9 +159,9 @@ def test_symcomposite_exact_c_scale_solve_lowers_current_batch_mse():
     with torch.no_grad():
         ae.composition.weight.mul_(0.2)
 
-    before = _sym_mse(ae, x)
+    before = _mse(ae, x)
     metrics = ae.solve_composition_scale_(x)
-    after = _sym_mse(ae, x)
+    after = _mse(ae, x)
 
     assert metrics["c_scale_solve_factor"] > 0.0
     assert after <= before + 1e-6

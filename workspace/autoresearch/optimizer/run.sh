@@ -8,14 +8,14 @@
 #   run.sh r001 muon-spectral 'optimizer=aurora'
 #   run.sh r002 cpaurora-default 'optimizer=cpaurora'
 #
-# Contract — read-only on context.md / ledger.md, atomic on attempts.md.
-# Prints a single JSON line to stdout: {"mse": float|null, "density": float|null,
+# Contract: read-only on context.md and ledger/. Prints a single JSON line to
+# stdout: {"mse": float|null, "density": float|null,
 # "status": "success"|"killed:wallclock"|"killed:nan"|"error", "weights": "<path>"}.
 #
 # Hard kills:
 #   - Wall-clock: SIGKILL on `uv run train` at T+5min via `timeout`.
-#   - NaN/Inf: post-hoc — if metrics.json has NaN, status = "killed:nan".
-#   - No-progress: post-hoc — runner-role role checks val_loss curve.
+#   - NaN/Inf: post-hoc, if metrics.json has NaN, status = "killed:nan".
+#   - No-progress: not implemented (see context.md "Hard kills, current state").
 #
 # The 5-min budget intentionally trims steps from the canonical 1024 → 512 so
 # rounds iterate fast. Promoted proposals re-run at the full 1024 / 15-min budget

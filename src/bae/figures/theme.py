@@ -10,7 +10,7 @@ COLORS = {
     "quadratic": "#C2514E",
     "composite": "#7B5C8E",
     "atomic":    "#5C7AA8",
-    "baseline":      "#7A7A7A",
+    "baseline":  "#7A7A7A",
 }
 
 # INK: body text + axis chrome (vary via opacity). BG: plot background + heatmap light end.

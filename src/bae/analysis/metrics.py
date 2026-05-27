@@ -140,10 +140,6 @@ def _latent_gram(ae: Autoencoder) -> Tensor | None:
     return None
 
 
-def _is_symquotient_composite(ae: Autoencoder) -> bool:
-    return ae.config.kind == "symcomposite" and _is_bilinear(ae) and ae.composition is not None
-
-
 @torch.no_grad()
 def _select_dual_probe_support(ae: Autoencoder, latent_energy: Tensor) -> tuple[Tensor, Tensor] | None:
     """Pick a sparse, high-energy latent subset whose atom union is small enough
@@ -198,7 +194,7 @@ def _dual_frame_probe(ae: Autoencoder, acts: Tensor, latent_energy: Tensor) -> d
     That keeps the metric cheap while directly testing whether tied decoding is
     paying a frame-conditioning tax in the high-signal part of the learned span.
     """
-    if not _is_symquotient_composite(ae):
+    if ae.config.kind != "symcomposite" or ae.composition is None:
         return {}
 
     support = _select_dual_probe_support(ae, latent_energy)

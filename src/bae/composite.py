@@ -265,7 +265,7 @@ class SymmetricCenteredComposite(SymmetricComposite, kind="symcentercomposite"):
         mu_norm_sq = mu.square().sum()
         x_mu_x = (xf @ mu * xf).sum(dim=-1)
         target = xf.square().sum(dim=-1).square() - 2 * x_mu_x + mu_norm_sq
-        return target.to(device=x.device), mu_norm_sq.to(device=x.device)
+        return target, mu_norm_sq
 
     def reconstruction_parts(self, latent: Tensor, x: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         sym_recon_sq, storage_recon_sq, cross, _ = super().reconstruction_parts(latent, x)

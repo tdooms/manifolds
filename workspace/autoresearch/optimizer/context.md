@@ -346,7 +346,3 @@ Each round writes (at minimum):
 `/tmp/autoresearch-<round_id>-<proposal_tag>.log` carries the raw
 training stdout; the runner cites it in the experiment log's Method
 section.
-
-`/tmp/autoresearch-<round_id>-<proposal_tag>.log` carries the raw
-training stdout; the runner cites it in the experiment log's Method
-section.

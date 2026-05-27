@@ -14,15 +14,14 @@ from torch.optim import Muon
 from bae.aurora import Aurora, aurora, polar
 
 
-@given(m=st.integers(min_value=64, max_value=2048),
-       n=st.integers(min_value=2, max_value=512),                 # n=1 trivialises Gram = 1 even for M/‖M‖
-       seed=st.integers(min_value=0, max_value=2**31 - 1))
+@given(data=st.data(), seed=st.integers(min_value=0, max_value=2**31 - 1))
 @settings(deadline=None, max_examples=30)
-def test_polar_orthogonal_columns(m, n, seed):
+def test_polar_orthogonal_columns(data, seed):
     """polar(M) has orthonormal columns: UᵀU ≈ I_n (left-semi-orthogonal). Loose tolerance
     because the 12-step simple-quintic is bf16 and approximate. Property: holds for any
-    tall-or-square shape (m ≥ n) at any seed."""
-    n = min(n, m)
+    tall-or-square shape (m ≥ n ≥ 2) at any seed. n=1 trivialises Gram = 1 even for M/‖M‖."""
+    m = data.draw(st.integers(min_value=64, max_value=2048))
+    n = data.draw(st.integers(min_value=2, max_value=m))
     torch.manual_seed(seed)
     M = torch.randn(m, n)
     U = polar(M)
@@ -72,7 +71,7 @@ def test_isotropic_leverage():
     )
 
 
-def test_step_runs_and_decreases_loss():
+def test_aurora_and_muon_converge_to_target():
     """End-to-end: an Aurora step on a synthetic regression should decrease the loss.
     Same protocol as a Muon-trained baseline — both must converge to the target."""
     torch.manual_seed(0)

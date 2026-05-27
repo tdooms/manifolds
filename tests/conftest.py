@@ -10,12 +10,6 @@ def device():
 
 
 @pytest.fixture
-def acts(device):
-    torch.manual_seed(0)
-    return torch.randn(16, 64, device=device)                               # (n_tokens, d_model)
-
-
-@pytest.fixture
 def tiny_ae():
     """Factory: ``tiny_ae(kind="composite", d_model=16, d_hidden=64, d_latent=32, dtype=torch.float64)``.
     Deterministic seed, single-tile (``tiles=1``). ``d_hidden`` is ignored by non-Composite

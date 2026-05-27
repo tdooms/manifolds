@@ -77,7 +77,7 @@ def plot(cache_dir: pathlib.Path) -> go.Figure:
 
     titles = []
     for metric in metrics:
-        for kind in (*[s[0] for s in SWEEPS], "cross"):
+        for kind in (*CROSS_LABELS, "cross"):
             z = cross_z[metric] if kind == "cross" else sweep[kind][metric]
             block = z if kind == "cross" else z[1:, 1:]                     # α-sweep: skip uninit row/col
             pct = 100 * off_diagonal_mean(block)

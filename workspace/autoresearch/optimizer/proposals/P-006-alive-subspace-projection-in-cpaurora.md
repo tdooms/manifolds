@@ -27,7 +27,7 @@ predicted_direction: |
        in the sparsified regime.
   density: cleaner anneal trajectory (no preconditioner-induced
        leak into dead columns)
-implementation_effort: ~10 LOC in `bae.cp_aurora.CPAurora.step`:
+implementation_effort: ~10 LOC in `workspace.research.cp_aurora.CPAurora.step`:
   build P from the Sparsifier's mask (passed in or accessed via the
   parametrize-aware accessor), apply P · M · P, project the update
   through P before applying.

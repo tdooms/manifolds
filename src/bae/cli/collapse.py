@@ -22,13 +22,11 @@ from plotly import graph_objects as go
 from plotly.subplots import make_subplots
 from torch import Tensor
 
+import bae.figures.theme  # noqa: F401 — import registers the paper plotly template
 from bae import MANIFOLDS, WEIGHTS, Autoencoder
 from bae.analysis.forms import canonicalize
 from bae.analysis.metrics import row_leverage
-from bae.figures import theme as _theme
 from bae.figures.theme import COLORS, INK
-
-_ = _theme  # the figures.theme import registers the paper plotly template
 
 
 def inherited(C: Tensor, lev_L: Tensor, lev_R: Tensor) -> Tensor:

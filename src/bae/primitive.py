@@ -62,13 +62,6 @@ def tile_recon_sq_sym_parts(g: torch.Tensor, left: torch.Tensor, right: torch.Te
     return sym, storage
 
 
-def tile_recon_sq_sym(g: torch.Tensor, left: torch.Tensor, right: torch.Tensor,
-                      tile_pairs: list[tuple[int, int]]) -> torch.Tensor:
-    """``tile_recon_sq`` in the symmetric quotient ``A ~ sym(A)``."""
-    sym, _ = tile_recon_sq_sym_parts(g, left, right, tile_pairs)
-    return sym
-
-
 def tile_recon_sq_tr0_parts(g: torch.Tensor, left: torch.Tensor, right: torch.Tensor,
                             tile_pairs: list[tuple[int, int]], d_model: int) -> tuple[
                                 torch.Tensor, torch.Tensor, torch.Tensor]:
