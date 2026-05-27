@@ -23,11 +23,19 @@ For each proposal:
   attempts.md row + experiment log + current ledger.md, ask it to
   update the ledger.
 
-## Tier 1 — runs as-is on existing code
+## Tier 1 — runs on canonical or autoresearch-branch code
 
-These exercise existing `optimizer:` choices in `train.yaml`. Use
-them to validate the harness end-to-end and establish the Aurora
-baseline anchor before any code-modifying proposal.
+After the cp_aurora research move (`src/bae/cp_aurora.py` →
+`workspace/research/cp_aurora.py`), canonical `train.yaml` exposes
+only `optimizer: aurora`. P-000 still runs as-is on canonical code.
+P-001 / P-002 / P-003 require the autoresearch branch to re-wire
+`workspace/research/cp_aurora` into `train.py`'s optimizer dispatch
+(the research code itself stays in `workspace/research/` regardless
+of branch).
+
+Use the Tier 1 proposals to validate the harness end-to-end and
+establish the Aurora baseline anchor before any code-modifying
+proposal.
 
 ### P-000: Aurora baseline (round-0 calibration)
 
@@ -122,22 +130,24 @@ hydra_overrides:
   optimizer: cpaurora_sym
 ledger_refs: [L-2026-05-26-001, L-2026-05-26-002]
 framework_position:
-  axis_1_level: 2 (per-factor)
+  axis_1_level: 2 (per-factor; symmetric pullback, not gauge quotient)
   axis_2_norm: spectral (under the symmetric quadratic-form metric)
 framework_justification: |
   The full (R·d_m) symmetric pullback metric, matvec-based
   Chebyshev. Per the docstring, ~2–3× the cost of cpaurora; tests
   whether the *symmetric* projection of the M-metric captures the
   Hessian's structure better than the storage-form M of P-002.
-  Hooks into L-001 (the gauge invariance) — the symmetric form
-  lives in the quotient, so this is implicitly axis-1 level-3
-  partial. Density: the symmetric form respects the antipodal
-  symmetry of xxᵀ; predict similar density to baseline.
+  This is not a CP gauge quotient move; it removes antisymmetric
+  storage energy from the quadratic form. Density: the symmetric
+  form respects the sign-blind quadratic target; predict similar
+  density to baseline.
 predicted_direction: |
   mse: marginal improvement over P-002 in well-conditioned regime;
        same failure mode under the sparsifier
   density: ≈ baseline
-skeptic_precheck: APPROVE
+skeptic_precheck: REVISE (runnable, but the previous text overclaimed
+  quotient/gauge awareness; rerun the skeptic after this narrower
+  framing)
 implementation_effort: zero
 ```
 
@@ -153,8 +163,8 @@ cites a clean git ref.
 ```yaml
 proposal_id: P-004
 ideator_anchor: axis-2 (norm)
-hydra_overrides: {}                  # no Hydra override; code change
-ledger_refs: []                      # greenfield axis-2 probe
+hydra_overrides:
+ledger_refs: []
 framework_position:
   axis_1_level: 1 (per-matrix)
   axis_2_norm: polar-express (still spectral LMO; faster polynomial)
@@ -174,8 +184,9 @@ predicted_direction: |
   density: ≈ baseline
 implementation_effort: ~15 LOC swap in `bae.aurora.polar`. Vendored
   Polar Express coefficient tables are in the arxiv paper appendix.
-skeptic_precheck: REVISE (no ledger ref → mark "greenfield axis-2
-  probe" explicitly to satisfy check 9; otherwise APPROVE)
+skeptic_precheck: REJECT (optimizer-internals probe with no BAE
+  symmetry or ledger entry; no coefficient table specified; no code
+  path exists)
 ```
 
 ### P-005: Per-step soft gauge projection
@@ -185,7 +196,7 @@ proposal_id: P-005
 ideator_anchor: axis-1 (geometry)
 hydra_overrides:
   optimizer: aurora
-  gauge_period: 32                   # new param; needs train.py support
+  gauge_period: 32
 ledger_refs: [L-2026-05-26-001, L-2026-05-26-005]
 framework_position:
   axis_1_level: 3 (gauge-aware, SOFT)
@@ -210,8 +221,10 @@ implementation_effort: ~10 LOC in train.py loop:
   Optional: gradient buffers (Aurora's momentum) need to be
   transformed under the gauge change per the L-005 historical
   note; failing to do so is the source of the historical bug.
-skeptic_precheck: APPROVE (cites two ledger entries; addresses both
-  signals; explicitly distinguishes from L-005 hard-gauge)
+skeptic_precheck: REJECT (periodic canonicalize is hard gauge fixing in
+  disguise and re-enters the L-005 failure mode; optimizer state and the
+  sparse mask would need covector transport before this is even a fair
+  ablation)
 ```
 
 ### P-006: Alive-subspace projection in cpaurora
@@ -220,7 +233,7 @@ skeptic_precheck: APPROVE (cites two ledger entries; addresses both
 proposal_id: P-006
 ideator_anchor: axis-1 (geometry)
 hydra_overrides:
-  optimizer: cpaurora_alive            # new optimizer variant
+  optimizer: cpaurora_alive
 ledger_refs: [L-2026-05-26-003, L-2026-05-26-004]
 framework_position:
   axis_1_level: 2 (per-factor) with structural projection
@@ -247,9 +260,9 @@ implementation_effort: ~10 LOC in `bae.cp_aurora.CPAurora.step`:
   build P from the Sparsifier's mask (passed in or accessed via the
   parametrize-aware accessor), apply P · M · P, project the update
   through P before applying.
-skeptic_precheck: APPROVE (cites L-003, L-004; addresses both
-  signals; specifies which gauge is being removed (the
-  dead-column subspace))
+skeptic_precheck: REVISE (plausible structural projection from L-003,
+  but `cpaurora_alive` is not implemented/registered and the
+  dead-column subspace is not a gauge)
 ```
 
 ## Tier 3 — research implementations (multi-session)
@@ -259,51 +272,34 @@ modular) which on a second pass were optimizer-soup: they swap an LMO
 without engaging the BAE's structure. The framework's "math-first" rule
 asks *what symmetry is the current optimiser fighting against?* — the
 proposals below are derived from that question, anchored on the
-post-critique ledger entries L-006..L-009.
+post-critique ledger entries L-006..L-010. Some are now pre-run
+rejections; keeping them here prevents the same idea from being
+rediscovered as a fresh proposal.
 
-### P-007: Antipodal-averaged gradient (exploits L-006)
+### P-007: Antipodal-averaged gradient (rejected)
 
 ```yaml
 proposal_id: P-007
-ideator_anchor: axis-1 (the projection lives in gradient space, but
-                        the operation is a symmetry-based correction,
-                        not a geometry-level move)
+ideator_anchor: axis-1 (symmetry diagnostic only)
 hydra_overrides:
   optimizer: aurora
-  antipodal_average: true              # new flag; needs train.py support
 ledger_refs: [L-2026-05-27-006]
 framework_position:
-  axis_1_level: 1 (per-matrix, unchanged)
+  axis_1_level: 1 (per-matrix, unchanged; no optimizer change)
   axis_2_norm: spectral (unchanged)
-  symmetry_exploit: antipodal (NEW DIMENSION — not in the original 2-axis taxonomy)
+  symmetry_exploit: antipodal input sign
 framework_justification: |
-  L-006: the loss is even in x; the odd-in-x component of any
-  gradient is orthogonal to the loss surface in expectation —
-  pure noise. The fix is the structural projection onto the
-  signal subspace: average the gradient at x and at -x. One
-  extra forward+backward per batch (~2× per-step cost in
-  exchange for halving the per-step gradient variance from this
-  source).
-  MSE: should improve via variance reduction, particularly in
-  early training where the encoder is closer to rotation-
-  symmetric and the odd-in-x component is largest. Late training
-  the encoder has specialised — the odd component shrinks
-  naturally — and the gain is smaller; the experiment will
-  measure where the inflection sits.
-  Density: the Hoyer regulariser is computed on per-token latents,
-  unaffected by gradient averaging on the encoder side. Predict
-  density flat to baseline.
+  L-006 was corrected: the implemented Composite encoder already
+  satisfies encode(x) = encode(-x). Antipodal averaging should
+  therefore duplicate the same gradient up to numerical noise.
+  This is a diagnostic, not a proposal.
 predicted_direction: |
-  mse: lower than baseline at fixed step count; possibly higher
-       at fixed wall-clock (2× per-step cost). Net win depends on
-       the variance-reduction magnitude.
-  density: ≈ baseline
-implementation_effort: ~15 LOC in train.py: second forward+backward
-  with negated input, average gradients before opt.step(). Test
-  via the gradient-variance log: log `‖g(x) - (g(x) + g(-x))/2‖`
-  vs `‖(g(x) + g(-x))/2‖` to quantify the noise reduction.
-skeptic_precheck: APPROVE (cites L-006; addresses both signals;
-  names which symmetry is exploited; structural not algorithmic)
+  mse: no change expected
+  density: no change expected
+implementation_effort: no training run. Optional tiny check:
+  compare gradients from x and -x on one batch and assert relative
+  difference is numerical noise.
+skeptic_precheck: REJECT (false premise; doubled-compute no-op)
 ```
 
 ### P-008: Gauge-quotient projection inside Aurora (exploits L-007)
@@ -312,7 +308,7 @@ skeptic_precheck: APPROVE (cites L-006; addresses both signals;
 proposal_id: P-008
 ideator_anchor: axis-1 (geometry — soft gauge-aware)
 hydra_overrides:
-  optimizer: aurora_gauge_quot          # new optimizer variant
+  optimizer: aurora_gauge_quot
 ledger_refs: [L-2026-05-26-001, L-2026-05-27-007]
 framework_position:
   axis_1_level: 3 (gauge-aware), SOFT and INSTANTANEOUS
@@ -320,10 +316,9 @@ framework_position:
 framework_justification: |
   L-001: the gauge `(L_j, R_j) → (s L_j, R_j/s)` is a continuous
   symmetry of every represented form B_j.
-  L-007: the infinitesimal gauge direction at (L, R) is
-  `(L_j, -R_j)`. Aurora's polar step on (L, R) doesn't project
-  this out; the update has a wasted component along the fibre.
-  The structural move (closed-form, per-atom, ~5 LOC):
+  L-007: this is the narrow two-factor fibre, not the full
+  `(L, R, C)` storage gauge. Aurora's per-matrix polar step does
+  not project it out. The structural move:
     α_j = (g_L_j · L_j - g_R_j · R_j) / (‖L_j‖² + ‖R_j‖²)
     g_L_j ← g_L_j - α_j · L_j
     g_R_j ← g_R_j + α_j · R_j
@@ -342,63 +337,46 @@ framework_justification: |
 predicted_direction: |
   mse: lower than baseline; effect compounds over training
   density: ≈ baseline (gauge-invariant by L-001)
-implementation_effort: ~5–10 LOC inside `bae.aurora.aurora()`:
-  insert the projection between `nesterov` momentum and the
-  `polar()` call. The Aurora pp-loop (row-leverage uniformity)
-  still applies, on the projected gradient.
-skeptic_precheck: APPROVE (cites two ledger entries; names which
-  gauge is being projected; addresses both signals; closed-form,
-  no hyperparameter)
+implementation_effort: paired optimizer or train-loop gradient hook.
+  This cannot live inside `bae.aurora.aurora()`, which only sees one
+  matrix at a time. First diagnostic: log the fraction of (g_L, g_R)
+  norm removed by the projection under the baseline.
+skeptic_precheck: REVISE (best structural proposal, but not runnable as
+  written; implementation surface must be paired L/R gradient projection)
 ```
 
-### P-009: Closed-form K-Gram preconditioning (exploits L-008)
+### P-009: Closed-form K-Gram preconditioning (rejected)
 
 ```yaml
 proposal_id: P-009
-ideator_anchor: axis-1 (geometry — atom-importance metric)
+ideator_anchor: axis-1 (geometry, latent-magnitude metric)
 hydra_overrides:
-  optimizer: aurora_k_gram                # new variant
-  k_gram_alpha: 0.5                       # power of K_kk^{-α}; α=0 ⇒ Aurora
+  optimizer: aurora_k_gram
+  k_gram_alpha: 0.5
 ledger_refs: [L-2026-05-27-008]
 framework_position:
-  axis_1_level: 2 (per-factor — per-atom learning rate)
+  axis_1_level: 2 (per-factor or per-latent scale, unresolved)
   axis_2_norm: spectral
-  symmetry_exploit: analytic atom magnitude (closed-form Gram diagonal)
+  symmetry_exploit: analytic latent magnitude (closed-form Gram diagonal)
 framework_justification: |
-  L-008: the model's own kernel
-  `K = Cᵀ(LLᵀ ⊙ RRᵀ)C` has diagonal `K_kk = ‖B_k‖²_F` — the
-  analytic per-atom magnitude. No empirical statistic; no per-
-  element state. Aurora treats every k uniformly; but atoms with
-  larger ‖B_k‖² have larger gauge-orbit volume, so a unit step in
-  C_·k traverses more represented-form distance than a unit step
-  in C_·k' for ‖B_k‖² > ‖B_k'‖². Preconditioning by K_kk^{-α}
-  equalises this.
-  α=0 recovers plain Aurora. α=1/2 is the natural Riemannian
-  scale on the atom-orbit volume (matches the magnitude of the
-  symmetry group acting on each atom). α=1 over-compensates and
-  would shrink the dominant atoms relatively too much.
-  MSE: should improve by equalising per-atom convergence rates;
-  smaller atoms get more update, dominant atoms stop being
-  over-stepped.
-  Density: the precondition is per-k (the latent axis), not
-  per-element of any matrix. The Hoyer regulariser sees the same
-  latents; predict density flat to slightly improved (less
-  domination by the top atoms might give the regulariser a
-  cleaner sparsifier signal).
+  L-008: the model's own latent kernel
+  `K = C(LLᵀ ⊙ RRᵀ)Cᵀ` has diagonal `K_kk = ‖B_k‖²_F`, the
+  analytic per-latent magnitude. No empirical statistic; no per-
+  element state. A per-latent scale might equalise represented-form
+  step sizes.
+  α=0 recovers plain Aurora. α=1/2 was proposed as a natural scale,
+  but the proposal has not specified which parameter axis receives it.
+  MSE: unknown until the axis and blocked contraction are specified.
+  Density: unknown for the same reason.
 predicted_direction: |
-  mse: lower than baseline; magnitude TBD by α
-  density: ≈ baseline to slightly improved (Hoyer benefits when
-       atom magnitude is more uniform)
-implementation_effort: ~20 LOC: compute `K_diag = (C @ ((L@L.T) * (R@R.T)) @ C.T).diag()`
-  once per step (cheap — just five matmuls at the right shapes),
-  rescale the C-row gradient by `K_diag^{-α}` and the (L, R)
-  gradient by the relevant slice. Implementation note: the
-  K_diag computation is already a forward-pass primitive; expose
-  it as a method on Composite.
-skeptic_precheck: APPROVE (cites L-008; satisfies the no-
-  empirical-Gram invariant via the model's own analytic kernel;
-  addresses both signals; one hyperparameter α with a derived
-  natural value of 1/2)
+  mse: no run
+  density: no run
+implementation_effort: not specified enough. A runnable proposal must
+  give a blocked diagonal contraction that never forms full K or the
+  full rank Gram at production scale, and it must name whether the
+  scale acts on latent rows of C, hidden-rank columns of C, or L/R rows.
+skeptic_precheck: REJECT (dimensionally and computationally
+  under-specified; keep L-008 as a ledger identity, not a run)
 ```
 
 ### P-010: k-permutation-symmetric initialisation (exploits L-009)
@@ -408,7 +386,7 @@ proposal_id: P-010
 ideator_anchor: axis-1 (initialisation discipline; affects every
                         optimiser downstream)
 hydra_overrides:
-  init: permutation_symmetric              # new init mode
+  init: permutation_symmetric
 ledger_refs: [L-2026-05-27-009]
 framework_position:
   axis_1_level: not optimiser-level — initialisation-level
@@ -447,57 +425,81 @@ implementation_effort: ~30 LOC in Composite.__init__ (or a new
   UNTF init already satisfies this. If yes, this proposal
   reduces to "verify that UNTF init is k-symmetric" — a small
   test, not a code change.
-skeptic_precheck: REVISE — needs check 9 satisfied explicitly:
-  the proposal exploits L-009 but the implementation might
-  reduce to a verification of UNTF init's existing properties.
-  Ask the ideator to (a) confirm whether UNTF is k-symmetric and
-  (b) if yes, mark this proposal as "verify UNTF, not a new
-  init" or drop. If no, the proposal stands.
+skeptic_precheck: REJECT (not an optimizer proposal and fails the
+  axis-position check; first action is a verification of current UNTF
+  and C init, not a training run)
+```
+
+### P-011: Masked-support LMO for C (exploits L-010)
+
+```yaml
+proposal_id: P-011
+ideator_anchor: axis-1 (mask-aware composition update)
+hydra_overrides:
+  optimizer: aurora_masked_c
+ledger_refs: [L-2026-05-27-010]
+framework_position:
+  axis_1_level: 2 (per-factor, mask-aware)
+  axis_2_norm: masked spectral or max-row
+framework_justification: |
+  L-010: the sparse mask defines the live tangent subspace for C.
+  Aurora currently computes a dense polar update and lets the
+  Sparsifier erase dead-support components afterward. A masked LMO
+  would project C momentum and gradients into the live support before
+  the norm-bounded step.
+  MSE: should improve if baseline spends substantial update norm on
+  dead C entries during or after anneal.
+  Density: should be flat to lower because the live support receives a
+  cleaner update and the mask churns less.
+predicted_direction: |
+  mse: lower than baseline only if wasted-update fraction is large
+  density: ≈ baseline to lower
+implementation_effort: diagnostic first. Log
+  `||(1-mask) * aurora_project(g_C)||² / ||aurora_project(g_C)||²`
+  under P-000 before implementing a masked optimizer.
+skeptic_precheck: REVISE (ledger-backed and promising, but the norm
+  choice must be fixed after the wasted-update diagnostic)
 ```
 
 ## Notes on queue coverage
 
 **What's math-inspired vs optimizer-soup.** Round-1 of this queue
-(P-001 through P-006, original P-007/P-008) was largely optimizer-
-soup: toggle existing `optimizer:` choices, swap NS coefficients,
-call canonicalize periodically, project onto an alive subspace.
-Round-2 (P-007 antipodal / P-008 gauge-quotient / P-009 K-Gram
-preconditioning / P-010 k-symmetric init) is structural: each starts
-from a named BAE symmetry the current optimiser is blind to, then
-derives the operation that exploits it. The framework's "math-first"
-rule asks specifically for the latter shape; round-1 didn't pass it
-even though every proposal had a `framework_justification` field.
+(P-001 through P-006, original P-007/P-008) was largely optimizer-soup:
+toggle existing `optimizer:` choices, swap NS coefficients, call
+canonicalize periodically, project onto an alive subspace. The revised
+queue is stricter: P-008 and P-011 are the live structural threads,
+P-007/P-009/P-010 are rejected or diagnostic-only records, and P-001..P-003
+are code-path ablations.
 
 **Coverage by symmetry exploit** (the right metric for math-inspired
 queues, replacing the original 2-axis coverage table):
 
 | Symmetry | Status | Proposal |
 | --- | --- | --- |
-| CP gauge per atom (L-001) | proposed | P-005 (periodic; brute-force), P-008 (instantaneous; structural) |
-| Antipodal of xxᵀ (L-006) | proposed | P-007 |
-| Analytic atom-Gram diagonal (L-008) | proposed | P-009 |
-| k-permutation (L-009) | proposed | P-010 |
+| CP gauge per atom (L-001/L-007) | revise | P-008; P-005 rejected |
+| Antipodal of xxᵀ (L-006) | exploited already | P-007 rejected |
+| Analytic latent-Gram diagonal (L-008) | ledger only | P-009 rejected until blocked contraction exists |
+| k-permutation (L-009) | diagnostic only | P-010 rejected as optimizer run |
+| Sparse C support tangent (L-010) | revise | P-011 diagnostic first |
 | Per-atom sign symmetry | unproposed | — |
 | Sphere geometry on x (L2-normalised input) | unproposed | — |
 | Polarisation identity on the kernel backward (L-002 dual) | unproposed | — |
 
-**Next round's ideators** should be anchored on the "unproposed"
-rows of the table above, not on yet more axis-1 optimizer variants.
-The TN-first rule is the load-bearing one — every proposal must be
-expressible as a tensor-network operation on the BAE's structure;
-optimizer-internals proposals that don't engage the structure are
-exactly what the framework excludes.
+**Next round's ideators** should be anchored on the unproposed rows of
+the table above, not on more axis-1 optimizer variants. The TN-first rule
+is the load-bearing one: every proposal must be expressible as an
+algebraic tensor contraction on the BAE's structure. Optimizer-internals
+proposals that do not engage the structure are out.
 
-**Implementation order from here.** P-008 (gauge-quotient) is the
-cheapest math-inspired move — ~5 LOC inside `aurora()`, closed
-form, no hyperparameter. Land it first as a probe. P-007 (antipodal)
-is the next — ~15 LOC in train.py, one hyperparameter (the toggle),
-predicts a measurable variance reduction. P-009 (K-Gram) is the
-heaviest at ~20 LOC + one continuous hyperparameter. P-010 reduces
-to verifying UNTF init's existing properties before anything else.
+**Implementation order from here.** First run P-000 as the Aurora
+baseline anchor. Then P-001 can validate the CP-Aurora harness path. The
+first math-inspired implementation should be a revised P-008 diagnostic:
+measure gauge-fibre gradient fraction under baseline, then implement the
+paired L/R projection only if the fraction is nontrivial. P-011 is the
+second diagnostic: measure wasted masked-support C update before building
+`aurora_masked_c`.
 
 **Honesty about Tier 1.** The cpaurora variants (P-001/P-002/P-003)
-remain in the queue because they validate the harness on existing
-code — but they should NOT be cited as the math-inspired proposals;
-they're code-path enumeration. The real round-1 of the autoresearch
-loop fires P-007 or P-008 as the ideator-A proposal.
+remain in the queue because they validate existing code paths. They are
+not the math-inspired proposals. P-007, P-009, and P-010 are pre-run
+rejections, not sleeping experiments.

@@ -27,15 +27,9 @@ from tqdm import tqdm
 from bae import WEIGHTS, Autoencoder
 from bae.aurora import Aurora
 from bae.composite import Composite, SymmetricComposite, balance_cp_gauge_
-from bae.cp_aurora import CPAurora, CPAuroraDiagonal, CPAuroraSym
 from bae.utils import Activations, Sparsifier
 
 _HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")
-_CP_OPTIMIZERS = {
-    "cpaurora": CPAurora,
-    "cpaurora_diag": CPAuroraDiagonal,
-    "cpaurora_sym": CPAuroraSym,
-}
 
 
 def _has_cp_factors(autoencoder: Autoencoder) -> bool:
@@ -141,30 +135,11 @@ def _build_autoencoder(cfg: DictConfig, *, d_model: int, dtype: torch.dtype) -> 
 def _build_optimizers(cfg: DictConfig, autoencoder: Autoencoder, params: list[Tensor]) -> list[torch.optim.Optimizer]:
     if cfg.optimizer == "aurora":
         return [Aurora(params, lr=cfg.muon_lr, weight_decay=cfg.muon_wd)]
-
-    cp_cls = _CP_OPTIMIZERS.get(str(cfg.optimizer))
-    if cp_cls is None:
-        expected = ", ".join(["aurora", *_CP_OPTIMIZERS])
-        raise ValueError(f"unknown optimizer={cfg.optimizer!r}; expected one of: {expected}")
-    if not _has_cp_factors(autoencoder):
-        raise ValueError(
-            f"optimizer={cfg.optimizer!r} is only valid for CP-factorized autoencoders; "
-            f"got kind={autoencoder.config.kind!r}"
-        )
-
-    composition = autoencoder.composition
-    cp = cp_cls(
-        autoencoder.left.weight,
-        autoencoder.right.weight,
-        c_module=composition,
-        lr=cfg.muon_lr,
-        weight_decay=cfg.cp_aurora_wd_lr,
-        eps_M_rel=cfg.cp_aurora_eps_M_rel,
-        pp_iterations=cfg.cp_aurora_pp_iterations,
-        pp_beta=cfg.cp_aurora_pp_beta,
+    raise ValueError(
+        f"unknown optimizer={cfg.optimizer!r}; canonical train.py supports `aurora` only. "
+        f"Research-grade CP-factor optimizers (CPAurora / CPAuroraDiagonal / CPAuroraSym) "
+        f"live in workspace/research/cp_aurora.py and are wired in by the autoresearch harness."
     )
-    aux = Aurora([composition.weight], lr=cfg.muon_lr, weight_decay=cfg.muon_wd)
-    return [cp, aux]
 
 
 def _build_sparsifier(cfg: DictConfig, autoencoder: Autoencoder) -> Sparsifier:

@@ -20,7 +20,7 @@ All notable changes to `bae` are documented in this file. Format follows [Keep a
 ### Removed
 - `MonarchComposite` (kind=`"monarch"`) — the monarch-factorised variant; the parameter-compression result didn't justify the dependency footprint (`quimb`, `cotengra`, `kahypar`, `jax`).
 - `Autoencoder._live()` activation-streaming mode in `train.py`; `cfg.activations=<path>` is now required, extracted ahead of time via `uv run extract`.
-- Aurora / MuonCPD / AuroraCPD optimizers, spectral-init, LSUV, ZCA whitening — moved out of the library to `workspace/research/` for paper reproduction.
+- `CPAurora` / `CPAuroraDiagonal` / `CPAuroraSym` — moved out of the library to [`workspace/research/cp_aurora.py`](workspace/research/cp_aurora.py); canonical `train.py` now supports `optimizer: aurora` only. The research CP-factor optimizers are wired in by the autoresearch harness, not by canonical training. `MuonCPD` / spectral-init / LSUV / ZCA whitening were always research-only and already live in `workspace/research/`. Canonical `bae.aurora` stays — Aurora is the canonical Muon-style optimizer for BAE.
 - `extract_vision` CLI script — vision extraction lives in [`tutorials/dinov3.ipynb`](tutorials/dinov3.ipynb) until vision becomes a mainline path.
 - `refine` CLI (code-taste loop) — moved to `workspace/transient/`.
 

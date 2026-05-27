@@ -152,77 +152,77 @@ representative).
 
 A second pass after the user's "these seem mid, not at all math-inspired"
 critique. The original L-001..L-005 catalogued the *blockers* surfaced by
-prior experiments; these L-006..L-009 catalogue exploitable *symmetries*
-of the BAE the current optimisers don't see.
+prior experiments. L-006 corrects a false symmetry proposal; L-007..L-010
+catalogue structural observations the current optimisers either ignore or
+already quotient.
 
-## L-2026-05-27-006: Antipodal symmetry of the loss; odd-in-x gradient is noise
+## L-2026-05-27-006: Antipodal symmetry is already quotiented
 
-**Observed**: `xxᵀ = (-x)(-x)ᵀ`. The reconstruction target is even in
-x, hence the loss `‖xxᵀ - Σ_k h_k B_k‖²_F` is even in x. The gradient
-`∇_θ loss(x)` decomposes into an even-in-x component (the signal —
-contributes to learning the dictionary atoms in expectation) and an
-odd-in-x component (orthogonal to the loss surface in expectation,
-pure gradient noise).
+**Observed**: `xxᵀ = (-x)(-x)ᵀ`, and the implemented Composite encoder
+also satisfies `encode(x) = encode(-x)` because `(Lx) ⊙ (Rx)` is
+unchanged when both factors flip sign. The loss and parameter gradients
+are therefore already even in `x`.
 
-**Context**: structural — derives directly from the target being a
-symmetric outer product. Same identity makes the model ignore sign:
-`f(x)` and `f(-x)` produce the same represented form (the model is
-sign-blind).
+**Context**: structural; verified against the code path in
+`Autoencoder.loss_fn` and `Composite.encode`. This corrects the earlier
+Phase-0.5 claim that the gradient contains a removable odd-in-`x` noise
+component.
 
-**Why it might matter**: Aurora computes one gradient at x and uses
-the whole vector — including the odd component. The variance of the
-per-step update has an unnecessary contribution from this odd noise.
-Averaging gradients at `(x, -x)` is the *projection onto the
-signal subspace* — exact in expectation, cheap in compute (one extra
-forward+backward per batch).
+**Why it might matter**: any proposal that averages gradients at
+`(x, -x)` is a doubled-compute no-op unless a future architecture adds
+an odd path. The right use of this identity is as a diagnostic: gradients
+at `x` and `-x` should match up to numerical noise. If they do not, the
+model or loss broke sign blindness.
+
+**Status**: exploited (the architecture already quotients antipodal input
+sign)
+
+**Linked attempts**: P-007 rejected pre-run
+
+## L-2026-05-27-007: Gauge fibre is a direction Aurora can waste
+
+**Observed**: L-001 contains at least two scale gauges. The narrow
+two-factor gauge is `(L_j, R_j) → (s·L_j, R_j/s)` with `C` unchanged.
+The broader CP-storage gauge is
+`L_j → p·L_j, R_j → q·R_j, C_:j → C_:j/(pq)`. At any point `(L, R)`,
+the infinitesimal generator of the narrow gauge is `(L_j, -R_j)`.
+Aurora's per-matrix polar step does not project this direction out.
+
+**Context**: structural; one-line derivation from L-001 plus the
+`balance_cp_gauge_` implementation. Distinct from L-005: hard-fixing a
+representative across optimizer steps fights the sparse mask, while a
+per-step tangent projection only removes wasted gradient component.
+
+**Why it might matter**: projecting out the narrow fibre before applying
+the LMO can recover step magnitude for represented-form motion. Closed
+form:
+`α_j = (g_L · L_j - g_R · R_j) / (‖L_j‖² + ‖R_j‖²)`, then
+`g_L ← g_L - α_j · L_j`, `g_R ← g_R + α_j · R_j`. This projection needs
+paired access to `L` and `R` gradients; it cannot live inside the
+single-matrix `aurora()` helper.
 
 **Status**: unexploited
 
 **Linked attempts**: —
 
-## L-2026-05-27-007: Gauge fibre is a direction Aurora moves along without effect
+## L-2026-05-27-008: Analytic latent Gram diagonal is structural but not free
 
-**Observed**: L-001 says `(L_j, R_j) → (s·L_j, R_j/s)` is a symmetry.
-At any point `(L, R)`, the *infinitesimal* gauge direction is
-`(L_j, -R_j)` (the generator of the `s = e^t` flow). Aurora's polar
-step on (L, R) does not project out this direction; the (L, R)
-update has a component along `(L_j, -R_j)` that, by L-001, does
-zero work on the represented form B_j.
+**Observed**: `K = C(LLᵀ ⊙ RRᵀ)Cᵀ` is the model's analytic latent
+kernel. Its diagonal `K_kk = ‖B_k‖²_F` is a closed-form per-latent
+magnitude: no empirical Gram, no running statistics, no per-element
+optimizer state.
 
-**Context**: structural; one-line derivation from L-001. Distinct
-from L-005 (which says hard-fixing the gauge across optimizer
-steps is bad): this is a *per-step instantaneous projection*, not a
-constraint across steps.
+**Context**: structural; identity from `vision-tensor-algorithms` and
+the Composite reconstruction formula. The earlier proposal wrote the
+orientation as `Cᵀ(LLᵀ ⊙ RRᵀ)C`, which is the wrong shape for the
+latent Gram in this codebase.
 
-**Why it might matter**: the gauge-fibre component is wasted per-
-step gradient magnitude. Projecting it out before applying the polar
-LMO recovers exactly that magnitude as signal-direction motion.
-Closed form: `α_j = (g_L · L_j - g_R · R_j) / (‖L_j‖² + ‖R_j‖²)`,
-then `g_L ← g_L - α_j · L_j`, `g_R ← g_R + α_j · R_j`. One inner
-product per atom, ~5 LOC inside `aurora()`.
-
-**Status**: unexploited
-
-**Linked attempts**: —
-
-## L-2026-05-27-008: Analytic atom Gram `K_kk = ‖B_k‖²_F` is closed-form atom importance
-
-**Observed**: `K = Cᵀ(LLᵀ ⊙ RRᵀ)C` is the model's own analytic
-kernel (vision-tensor-algorithms, five-matmul polarisation). Its
-diagonal `K_kk = ‖B_k‖²_F` is the closed-form per-atom magnitude
-— no empirical Gram, no per-element state, no running statistics.
-
-**Context**: structural; identity from `vision-tensor-algorithms`
-"the kernel trick" section. The K diagonal is already trivially
-computable in any forward pass (`(C @ ((L @ L.T) * (R @ R.T)) @ C.T).diag()`),
-but no current optimizer reads it.
-
-**Why it might matter**: per-atom learning rate
-`η_k = η · K_kk^{-α}` with α ∈ [0, 1/2] is a natural-gradient-
-flavoured preconditioner that uses only the model's own structure
-— satisfies the framework's "no empirical Gram" invariant. α=0
-recovers plain Aurora; α=1/2 is the natural Riemannian scale on
-the atom orbit volume.
+**Why it might matter**: per-latent scaling by `K_kk^{-α}` might equalise
+represented-form step sizes. The catch is computational: forming
+`LLᵀ ⊙ RRᵀ` at production rank is a large rank-by-rank object, and
+forming full `K` is worse. Any proposal exploiting this identity must
+name a blocked diagonal contraction and explain which parameter axis it
+rescales. Otherwise it is structurally interesting but not runnable.
 
 **Status**: unexploited
 
@@ -250,6 +250,29 @@ seed variance and might avoid the saddle navigation.
 **Status**: unexploited (every existing optimizer happens to be
 k-equivariant in its update rule, but the *initialisation* breaks
 it; the saddle navigation cost is real)
+
+**Linked attempts**: —
+
+## L-2026-05-27-010: Sparse mask defines a live tangent subspace for C
+
+**Observed**: the Sparsifier registers a binary mask on `C` and projects
+both masked weights and matching optimizer state after each step. Aurora,
+however, computes a dense polar update before that projection. Any update
+component outside the live support is spent by the LMO and then erased.
+
+**Context**: code observation from `Sparsifier.project()` and the Aurora
+step. This is distinct from L-003: L-003 is about singular CP metrics from
+dead columns; this entry is about wasted update norm on dead entries of
+the composition matrix itself.
+
+**Why it might matter**: a mask-aware LMO for `C` could project momentum
+and gradients into the live support before the polar step, so update
+magnitude is not spent on entries the forward pass cannot see. First
+diagnostic: log
+`||(1-mask) * aurora_project(g_C)||² / ||aurora_project(g_C)||²` during
+the baseline.
+
+**Status**: unexploited
 
 **Linked attempts**: —
 

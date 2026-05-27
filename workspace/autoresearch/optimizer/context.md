@@ -8,11 +8,14 @@ section is the load-bearing one; the skeptic enforces it.
 ## Problem statement
 
 Get lower validation MSE faster on the BAE (bilinear autoencoder)
-training pipeline. The default optimiser is `Muon(matrix_params) +
-AdamW(scalar_params)` per `tool-optimizers`. We want optimisers that
-exploit the BAE's specific structure (the latents are quadratic forms
-`z_i = x^T W_i x`; the dictionary atoms are rank-1 or composite
-symmetric matrices).
+training pipeline. The current harness baseline is `optimizer=aurora`
+in `train.yaml`: a Muon-like spectral optimizer with row-leverage
+uniformisation. The palace-wide optimizer prior remains
+`Muon(matrix_params) + AdamW(scalar_params)`, but this autoresearch track
+judges proposals against Aurora unless a strict Muon baseline is added
+as an explicit proposal. We want optimisers that exploit the BAE's
+specific structure (the latents are quadratic forms `z_i = x^T W_i x`;
+the dictionary atoms are rank-1 or composite symmetric matrices).
 
 Prior attempts at hand-rolled tensor-aware optimisers ran into:
 
@@ -21,8 +24,9 @@ Prior attempts at hand-rolled tensor-aware optimisers ran into:
    wasting compute.
 3. Patchwork ideas not grounded in literature or framework.
 
-Autoresearch fixes (1) and (2) with hard kills; (3) with the
-framework-constrained ideation discipline below.
+Autoresearch fixes (3) with the framework-constrained ideation
+discipline below. It only fixes (1) and (2) once the harness hardening
+blockers in this file are closed.
 
 ## Harness
 
@@ -34,8 +38,9 @@ Locked: [run.sh](run.sh). Single-round contract:
 
 Returns one JSON line to stdout: `{"mse": float|null, "density":
 float|null, "status": "success"|"killed:wallclock"|"killed:nan"|"error",
-"weights": "<path>"}`. The runner role parses this and writes it into
-[attempts.md](attempts.md).
+"weights": "<path>"}`. `killed:no-progress` is reserved for the
+hardening patch below; the current deterministic runner cannot emit it.
+The runner role parses this and writes it into [attempts.md](attempts.md).
 
 **Default per-round configuration** (locked to the user's anchor):
 `autoencoder.kind=composite`, `autoencoder.alpha=0.3`,
@@ -45,22 +50,19 @@ layer 18 MLP activations. Proposals override the optimizer + axis-2
 norm choice via Hydra; they do **not** touch the architecture or alpha
 unless the framework explicitly authorises it (see "Out-of-scope").
 
-**Hard kills:**
+**Hard kills, current state:**
 
 - Wall-clock: `timeout --signal=SIGKILL 300` on `uv run train`. Enforced.
-- NaN / Inf: post-hoc — if the persisted `metrics.json` contains NaN /
-  Inf, `status=killed:nan`. The training loop itself does not abort on
-  NaN (inflight detection would need a train-loop patch); the metric
-  read-out catches it deterministically.
-- No-progress: post-hoc — the runner role inspects the per-step wandb
-  log for `val_loss[100] > val_loss[init]` and marks
-  `status=killed:no-progress` if so. Same trade-off: detection without
-  early abort.
+- NaN / Inf: the training loop raises on non-finite loss, so the current
+  harness reports this as `error`. Before an overnight run, map this
+  specific exit mode to `killed:nan`.
+- No-progress: specified but not implemented. Before an overnight run,
+  the harness must kill or mark a run if loss has not dropped below the
+  initial value by the step-N check.
 
-The "no in-flight NaN abort" is the only known compromise vs the
-canonical kill discipline; landing it would be ~10 LOC in
-[../../src/bae/cli/train.py](../../../src/bae/cli/train.py) and is left
-as an open follow-up.
+**Blocker before overnight**: do not start the autonomous loop until NaN
+status mapping and no-progress marking live in the deterministic runner.
+Single calibration runs are fine; the overnight contract is not.
 
 **Promotion budget.** A proposal that the curator marks as
 `exploited:positive` in two consecutive rounds re-runs at the full
@@ -224,8 +226,9 @@ Combinations of the above are the legal proposal space.
 For each proposal, the skeptic verifies (in order; stop at the first
 REJECT):
 
-1. **TN form**: is the operation drawn as a tensor-network diagram
-   or given as a quimb construction? If not, REJECT.
+1. **TN form**: is the operation drawn as a tensor-network diagram,
+   given as a quimb construction, or written as an algebraic tensor
+   contraction with named indices? If not, REJECT.
 2. **Symmetry / identity audit**: did the ideator check for a
    missing symmetry, identity, or gauge before proposing an axis-1
    or axis-2 trick? Either a cited ledger entry, OR an explicit "no
@@ -257,8 +260,9 @@ nine pass.
    anchored on a ledger entry).
 2. Skeptic pass: dispatch a fresh `doubter` subagent with the 9-item
    checklist from this file's "Skeptic's checklist" section as the eval
-   criteria. Verdict APPROVE → continue. REVISE → fix the proposal and
-   re-check. REJECT → drop.
+   criteria. The embedded `skeptic_precheck` is advisory, not authority.
+   Verdict APPROVE → continue. REVISE → fix the proposal and re-check.
+   REJECT → drop.
 3. Runner: `uv run python workspace/autoresearch/optimizer/orchestrator.py
    <round_id> <proposal_id>`. The orchestrator handles run.sh invocation +
    JSON parsing + attempts.md row + experiment-log skeleton.
@@ -326,6 +330,10 @@ The loop stops when **any** of these fire:
    K=2 ideators, that's roughly 30–40 rounds.
 3. **User stop.** Explicit `STOP` written into this file (the
    orchestrator polls between rounds).
+
+The overnight loop also refuses to start while the hard-kill blocker above
+is open. Run `P-000` manually first; do not let a role rationalise a weak
+harness into autonomy.
 
 After termination, the distiller runs. A run that fires (1) is the
 *expected* successful outcome — the ledger has reached steady state,
