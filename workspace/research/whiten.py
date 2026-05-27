@@ -52,7 +52,7 @@ def build_whitener(cache, d_model: int, *, device, dtype,
     src = iter(cache)
     for _ in range(n_warmup_batches):
         batch, *_ = next(src)
-        a = batch.to(device, non_blocking=True).reshape(-1, d_model).float()
+        a = batch.to(device).reshape(-1, d_model).float()
         sigma.addmm_(a.T, a)                                                   # in-place Σ̂ += a.T @ a
         n_tokens += a.shape[0]
     sigma.div_(n_tokens)

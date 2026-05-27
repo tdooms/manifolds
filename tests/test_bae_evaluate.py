@@ -7,7 +7,6 @@ import torch
 from bae import Autoencoder
 from bae.analysis import metrics
 from bae.cli import evaluate
-from bae.cli.train import _scale_solve_mode
 
 
 def _checkpoint(path, *, kind="composite", tag="x"):
@@ -100,9 +99,3 @@ def test_activation_summary_reports_traceless_trace_term():
     assert summary["acts/storage_nmse/mean"] >= summary["acts/nmse/mean"]
 
 
-def test_scale_solve_mode_prefers_final_calibration_but_keeps_bool_compatibility():
-    assert _scale_solve_mode("final") == "final"
-    assert _scale_solve_mode("none") == "none"
-    assert _scale_solve_mode("per_step") == "step"
-    assert _scale_solve_mode(True) == "both"
-    assert _scale_solve_mode(False) == "none"

@@ -46,7 +46,6 @@ cp_aurora_pp_beta: 0.5          # Aurora EMA damping on row-leverage preconditio
 cp_aurora_wd_lr: 0.0            # WD on (L, R_W). Default 0 — factorwise WD on CP storage is not
                                 # gauge-invariant. CP-Aurora is research-only.
 cp_gauge_init: true             # one-shot minimum-norm CP gauge; preserves represented function
-cp_scale_solve: final           # none/final/step/both; final-only avoids minibatch scale jitter
 
 sparsifier:
   support: 0.001           # fraction of D weights kept (target after warmup); 1.0 = keep everything

@@ -187,7 +187,6 @@ class SymmetricComposite(Composite, kind="symcomposite"):
         sym_recon_sq, _, cross, target = self.reconstruction_parts(latent, x)
         return sym_recon_sq, cross, target
 
-    @torch.compile(fullgraph=True)
     def loss_fn(self, x: Tensor):
         x = x / x.norm(dim=-1, keepdim=True).clamp_min(1e-6)
         latent = self.forward(x)
@@ -273,7 +272,6 @@ class SymmetricCenteredComposite(SymmetricComposite, kind="symcentercomposite"):
         target, _ = self.centered_target(x)
         return sym_recon_sq, storage_recon_sq, cross, target
 
-    @torch.compile(fullgraph=True)
     def loss_fn(self, x: Tensor):
         x = x / x.norm(dim=-1, keepdim=True).clamp_min(1e-6)
         latent = self.forward(x)
@@ -343,7 +341,6 @@ class TracelessSymmetricComposite(SymmetricComposite, kind="symtr0composite"):
         tr0_recon_sq, _, _, cross, target = self.reconstruction_parts(latent, x)
         return tr0_recon_sq, cross, target
 
-    @torch.compile(fullgraph=True)
     def loss_fn(self, x: Tensor):
         x = x / x.norm(dim=-1, keepdim=True).clamp_min(1e-6)
         latent = self.forward(x)

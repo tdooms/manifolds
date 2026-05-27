@@ -65,7 +65,7 @@ def sample(ae, cache, ids: Tensor, *,
     h_sum = torch.zeros(m, device=device)
     n_tokens = 0
     for acts, *_ in tqdm(islice(cache, steps), total=steps, desc="manifold/mu"):
-        h = ae.encode(acts.to(device, non_blocking=True).float())[:, ids]
+        h = ae.encode(acts.to(device).float())[:, ids]
         h_sum += h.sum(0)
         n_tokens += h.shape[0]
     mu = h_sum / n_tokens
@@ -82,7 +82,7 @@ def sample(ae, cache, ids: Tensor, *,
     all_seq, all_pos = [], []
 
     for acts, s_idx, p_idx in tqdm(islice(cache, steps), total=steps, desc="manifold"):
-        x = acts.to(device, non_blocking=True).float()
+        x = acts.to(device).float()
         n = x.shape[0]
         all_seq.append(s_idx)
         all_pos.append(p_idx)

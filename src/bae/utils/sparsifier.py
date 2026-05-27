@@ -61,6 +61,23 @@ class Sparsifier:
             parametrize.register_parametrization(lin, "weight", m)
             self.items.append((lin, m.mask, lin.parametrizations.weight.original, importance_fn))
 
+    @classmethod
+    def from_config(cls, cfg, autoencoder, *, total_steps: int) -> "Sparsifier":
+        """Build from the `cfg.sparsifier` block of `train.yaml`. The class owns
+        its own config schema — the training script does not."""
+        return cls(
+            autoencoder.sparsify,
+            support=cfg.support,
+            total_steps=total_steps,
+            warmup=cfg.warmup,
+            finetune=cfg.finetune,
+            row_floor=cfg.row_floor,
+            schedule=cfg.schedule,
+            tail_support=cfg.tail_support,
+            tail_fraction=cfg.tail_fraction,
+            smooth_log_gamma=cfg.smooth_log_gamma,
+        )
+
     @property
     def support(self) -> float:
         """Live fraction of weights kept; 1.0 when there are no targets."""

@@ -272,7 +272,7 @@ def _load_acts(source: dict[str, Any], path: pathlib.Path, *,
     if acts.size(0) != expected:
         raise RuntimeError(f"{path} yielded {acts.size(0):,} tokens, expected {expected:,}")
     logger.info(f"loaded {acts.size(0):,} eval tokens from {path}")
-    return acts.to(device, non_blocking=True).float()
+    return acts.to(device).float()
 
 
 @torch.inference_mode()

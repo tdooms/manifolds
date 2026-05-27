@@ -19,7 +19,6 @@ import pathlib
 from dataclasses import dataclass
 from typing import ClassVar
 
-import torch
 from jaxtyping import Float
 from safetensors.torch import load_file, save_model
 from torch import Tensor, nn
@@ -31,7 +30,8 @@ def density(x: Float[Tensor, "... n"], dim: int = -1) -> Tensor:
     computed value a fraction above ``1.0`` for near-uniform inputs — see notes.
 
     Not decorated with ``@beartype``: this is called from ``loss_fn`` which is
-    ``@torch.compile(fullgraph=True)``, and Dynamo can't trace through beartype's
+    compiled by ``torch.compile`` at the training-step level (see
+    ``bae.cli.train.main``), and Dynamo can't trace through beartype's
     decorator. The jaxtyping annotation is documentation, not runtime-enforced.
     """
     n = x.size(dim)
@@ -112,7 +112,6 @@ class Autoencoder(nn.Module):
         assert x.dim() == 2, f"expected token-flat (n, d_model); got {tuple(x.shape)}"
         return self.encode(x)
 
-    @torch.compile(fullgraph=True)
     def loss_fn(self, x: Float[Tensor, "n d_model"]):
         """``(loss, metrics)``. Inputs are L2-unit-normalised so the product-space loss
         ``‖recon - xxᵀ‖²_F / ‖xxᵀ‖²_F`` reduces to ``recon_sq - 2·cross + target`` with

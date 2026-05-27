@@ -47,8 +47,8 @@ def main(cfg: DictConfig) -> None:
     def stream():
         seq_offset = 0
         for batch in ds.iter(batch_size=cfg.data.batch_size):
-            ids = batch["input_ids"].to(hooked.device, non_blocking=True)
-            attn = batch["attention_mask"].to(hooked.device, non_blocking=True)
+            ids = batch["input_ids"].to(hooked.device)
+            attn = batch["attention_mask"].to(hooked.device)
             acts = hooked(input_ids=ids, attention_mask=attn)
             mask = attn.bool()
             mask[:, 0] = False                                                  # drop BOS
