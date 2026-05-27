@@ -53,7 +53,7 @@ timeout --signal=SIGKILL "$WALLCLOCK_SECONDS" uv run train \
     autoencoder.alpha=0.3 \
     steps="$STEPS" \
     "autoencoder.tags=[${TAG}]" \
-    project=bae \
+    project=auto-bae \
     "$@" \
     > "/tmp/autoresearch-${ROUND_ID}-${PROPOSAL_TAG}.log" 2>&1
 TRAIN_EXIT=$?

@@ -2,7 +2,7 @@
 
 import torch
 
-from bae.cp_aurora import CPAuroraDiagonal, _c_masked
+from workspace.research.cp_aurora import CPAuroraDiagonal, _c_masked
 from bae.utils.sparsifier import Sparsifier
 
 

@@ -16,27 +16,24 @@ Example:
 
 What it does, in order:
 
-1. Reads `proposals.md`; finds the proposal by ID; extracts hydra
+1. Reads `proposals/P-XXX-*.md` (one file per proposal); extracts hydra
    overrides + the proposal block text.
-2. Confirms the skeptic precheck is APPROVE or REVISE — if REVISE,
-   prints the gap and exits 1.
+2. Confirms the skeptic precheck is APPROVE or BYPASS — REVISE prints the
+   gap and exits 1; REJECT exits 1.
 3. Runs `./run.sh <round_id> <proposal_tag> <hydra_overrides>...`;
    captures stdout (one JSON line).
-4. Appends a row to `attempts.md` (transactional one-liner).
-5. Drops a pre-filled experiment-log skeleton at
+4. Drops a pre-filled experiment-log under
    `artifacts/experiments/optimizer/YYYY-MM-DD-<round_id>-<proposal_tag>.md`
-   so the curator role has a starting draft.
+   — this IS the attempt record (no separate attempts.md).
 
 NOT responsible for:
-- Dispatching the ideator (the proposal already exists in proposals.md
-  by the time this script runs; future rounds can append fresh
-  proposals before invoking this script).
+- Dispatching the ideator (proposals live in proposals/; future rounds
+  drop a new P-XXX-<slug>.md file before invoking this script).
 - Dispatching the skeptic (run a fresh `doubter` subagent in your main
   Claude session with the proposal text + context.md § skeptic checklist).
 - Dispatching the curator (run a fresh `gardener` subagent on the
-  attempts.md row + experiment log + current ledger.md to update the
-  ledger).
-- Updating ledger.md (the curator's job).
+  experiment log + ledger/ entries to add new identities or update status).
+- Editing ledger/ files (the curator's job; one file per identity).
 """
 import argparse
 import datetime as dt
@@ -48,28 +45,28 @@ import sys
 
 DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = DIR.parent.parent.parent
-PROPOSALS = DIR / "proposals.md"
-ATTEMPTS = DIR / "attempts.md"
+PROPOSALS_DIR = DIR / "proposals"
 HARNESS = DIR / "run.sh"
 LOG_DIR = REPO_ROOT / "artifacts" / "experiments" / "optimizer"
-LOG_TEMPLATE = LOG_DIR / "_template.md"
 
 
 def find_proposal(proposal_id: str) -> dict:
-    """Extract the YAML-style block for one proposal_id from proposals.md.
+    """Extract the YAML-style block from `proposals/<proposal_id>-*.md`.
 
     Returns a dict with the parsed fields and the raw block text. Crashes
-    loudly if the ID isn't found, has no block, or is missing required
-    fields — the orchestrator's contract is "load-bearing precondition or
-    fail." Callers don't need to defend against half-parsed proposals.
+    loudly if the file is missing, has no YAML block, or is missing
+    required fields — the orchestrator's contract is "load-bearing
+    precondition or fail." Callers don't need to defend against
+    half-parsed proposals.
     """
-    text = PROPOSALS.read_text()
-    header = f"### {proposal_id}:"
-    if header not in text:
-        raise SystemExit(f"proposal_id not found in proposals.md: {proposal_id}")
+    matches = list(PROPOSALS_DIR.glob(f"{proposal_id}-*.md"))
+    if not matches:
+        raise SystemExit(f"no proposal file matches {proposal_id} in {PROPOSALS_DIR}")
+    if len(matches) > 1:
+        raise SystemExit(f"multiple proposal files match {proposal_id}: {[p.name for p in matches]}")
+    text = matches[0].read_text()
 
-    block_start = text.index(header)
-    code_start = text.index("```yaml", block_start)
+    code_start = text.index("```yaml")
     code_end = text.index("```", code_start + len("```yaml"))
     body = text[code_start + len("```yaml"): code_end].strip()
 
@@ -99,6 +96,7 @@ def find_proposal(proposal_id: str) -> dict:
             raise SystemExit(f"proposal {proposal_id} missing field: {required}")
 
     fields["_block_text"] = body
+    fields["_path"] = str(matches[0].relative_to(REPO_ROOT))
     return fields
 
 
@@ -117,22 +115,13 @@ def hydra_args(fields: dict) -> list[str]:
     return [f"{k}={v}" for k, v in overrides.items()]
 
 
-def append_attempts_row(round_id: str, proposal_id: str, tag: str, fields: dict, result: dict) -> None:
-    """Append one transactional row per the attempts.md schema."""
-    today = dt.date.today().isoformat()
-    refs = fields.get("ledger_refs", "") or "—"
-    artifact = result.get("weights") or "—"
-    status = result.get("status", "error")
-    one_line = (
-        f"`{round_id}/{proposal_id}` | {today} | "
-        f"{tag} | {refs} | {status} | {artifact}"
-    )
-    with ATTEMPTS.open("a") as f:
-        f.write(one_line + "\n")
-
-
 def render_experiment_log(round_id: str, proposal_id: str, tag: str, fields: dict, result: dict) -> pathlib.Path:
-    """Drop a pre-filled H/M/R/L/Surprises log so the curator has a draft."""
+    """Drop a per-round experiment log — this IS the attempt record.
+
+    H/M/R/L/Surprises template with the harness JSON inlined. The curator
+    fills the TODO sections in a follow-up pass; the orchestrator never
+    touches the log again after creation.
+    """
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     today = dt.date.today().isoformat()
     path = LOG_DIR / f"{today}-{round_id}-{tag}.md"
@@ -140,17 +129,23 @@ def render_experiment_log(round_id: str, proposal_id: str, tag: str, fields: dic
     git_commit = subprocess.run(
         ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, cwd=REPO_ROOT,
     ).stdout.strip()
+    branch = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, cwd=REPO_ROOT,
+    ).stdout.strip()
+
+    refs = fields.get("ledger_refs", "—") or "—"
 
     body = f"""# Round {round_id}: {proposal_id}
 
 **Status**: {result.get("status", "error")}
-**Date**: {today} &nbsp; **Git**: `{git_commit}` &nbsp; **Branch**: `cp-aurora`
+**Date**: {today} &nbsp; **Git**: `{git_commit}` &nbsp; **Branch**: `{branch}`
 **Round**: {round_id} &nbsp; **Ideator anchor**: {fields.get("ideator_anchor", "—")}
-**Skeptic verdict**: pending (run a fresh `doubter` pass against `proposals.md::{proposal_id}`)
+**Skeptic verdict**: pending (run a fresh `doubter` pass against `{fields["_path"]}`)
+**Ledger refs**: {refs}
 
 ## Hypothesis
 
-Proposal block (verbatim from `proposals.md`):
+Proposal block (verbatim from `{fields["_path"]}`):
 
 ```yaml
 {fields["_block_text"]}
@@ -170,8 +165,8 @@ Harness JSON:
 {json.dumps(result, indent=2)}
 ```
 
-**vs Aurora baseline anchor**: [TODO curator — read `attempts.md` for the most
-recent `P-000` row and fill in Δmse / Δdensity / Pareto status]
+**vs Aurora baseline anchor**: [TODO curator — read the most recent
+`P-000` experiment log and fill in Δmse / Δdensity / Pareto status]
 
 ## Learning
 
@@ -195,7 +190,7 @@ nothing surprised you, the round was a sweep disguised as research.]
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("round_id", help="round identifier, e.g. r000")
-    parser.add_argument("proposal_id", help="proposal id from proposals.md, e.g. P-000")
+    parser.add_argument("proposal_id", help="proposal id from proposals/, e.g. P-000")
     args = parser.parse_args()
 
     fields = find_proposal(args.proposal_id)
@@ -204,7 +199,7 @@ def main() -> None:
     if precheck.startswith("REVISE"):
         print(f"skeptic precheck = REVISE on {args.proposal_id}:")
         print(f"  {fields['skeptic_precheck']}")
-        print("address the gap in proposals.md before running, or invoke a fresh doubter pass.")
+        print(f"address the gap in {fields['_path']} before running, or invoke a fresh doubter pass.")
         sys.exit(1)
     if precheck.startswith("REJECT"):
         print(f"skeptic precheck = REJECT on {args.proposal_id}; not running.")
@@ -228,11 +223,10 @@ def main() -> None:
         sys.exit(1)
     result = json.loads(json_lines[-1])
 
-    append_attempts_row(args.round_id, args.proposal_id, tag, fields, result)
     log_path = render_experiment_log(args.round_id, args.proposal_id, tag, fields, result)
 
     print(json.dumps(result))
-    print(f"attempts row appended; experiment log at {log_path.relative_to(REPO_ROOT)}", file=sys.stderr)
+    print(f"experiment log at {log_path.relative_to(REPO_ROOT)}", file=sys.stderr)
 
 
 if __name__ == "__main__":
