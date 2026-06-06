@@ -1,9 +1,8 @@
 /.venv
 /.claude
-/_activations
-/_checkpoints
-/_logs
-/_weights
+/.agents
+/.codex
+/.wrangler
 /data
 /uv.lock
 /test-results
@@ -22,15 +21,6 @@ workspace/transient/
 
 __pycache__/
 *.pyc
-
-erasers/
-
-# Frontend build output / tooling state
-/frontend/dist/
-/frontend/.svelte-kit/
-/frontend/.astro/
-/frontend/.vite/
-/frontend/node_modules/
 
 # Editor / OS noise
 .DS_Store

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ALLOWED = {
     "src/bae/analysis/similarity.py",   # scipy.optimize.linear_sum_assignment (Hungarian)
     "src/bae/analysis/clusters.py",     # sklearn KMeans.fit_predict
-    "src/bae/cli/dashboard.py",         # UMAP precomputed-distance layout
+    "src/bae/cli/atlas.py",             # UMAP precomputed-distance layout
     "tutorials/images.ipynb",           # PCA boundary; cleanup pass pending
     "tutorials/scrna.ipynb",            # scanpy / pandas boundaries; cleanup pass pending
 }

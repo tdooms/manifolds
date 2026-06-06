@@ -1,9 +1,9 @@
 """Cluster a latent's 3D points + Claude-label each cluster.
 
-    uv run cluster 711 [--k 6] [--samples 15]
+    uv run cluster artifacts/weights/qwen3.5-0.8b-l18-mlp/production/<name> 711 [--k 6] [--samples 15]
 
-Reads the latent's feather from the **active atlas** (per
-``frontend/src/lib/manifest.json``), runs KMeans on the (x, y, z) columns,
+Reads the latent's feather from the atlas under ``artifacts/manifolds/<base>/<name>/``
+(produced by ``uv run atlas <weights>``), runs KMeans on the (x, y, z) columns,
 sends one Claude call asking for a 2-4 word label per cluster, writes
 ``latent_NNNNN.cluster.json`` next to the per-latent feather and refreshes
 ``clusters.json`` (the index of clustered latent ids).
@@ -13,12 +13,13 @@ Re-run on demand for whichever latent you're exploring.
 import argparse
 import collections
 import json
+import pathlib
 import re
 
 import polars as pl
 from loguru import logger
 
-from bae.analysis import atlas
+from bae import MANIFOLDS, WEIGHTS
 from bae.analysis.clusters import cluster_points, cluster_stats
 from bae.analysis.curation import ClustersResponse, claude_json
 
@@ -74,12 +75,14 @@ Clusters:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+    ap.add_argument("weights", type=pathlib.Path, help="AE weights folder under artifacts/weights/")
     ap.add_argument("latent_id", type=int)
     ap.add_argument("-k", "--k", type=int, default=6)
     ap.add_argument("-n", "--samples", type=int, default=15)
     args = ap.parse_args()
 
-    out = atlas.active()
+    cache_base, *rest = args.weights.resolve().relative_to(WEIGHTS.resolve()).parts
+    out = MANIFOLDS / cache_base / "/".join(rest)
     feather = out / f"latent_{args.latent_id:05d}.feather"
     df = pl.read_ipc(feather)
     logger.info(f"loaded {len(df)} rows from {feather.name}")

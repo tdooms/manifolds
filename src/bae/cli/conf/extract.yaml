@@ -1,5 +1,22 @@
-# Extract config — inherits model/data/seed defaults from train.yaml. Extract refuses to
-# overwrite an existing cache; delete the directory to start fresh.
-defaults:
-  - train
-  - _self_
+# Extract config — independent surface (does NOT inherit from train.yaml). Extract
+# refuses to overwrite an existing cache; delete the directory to start fresh.
+
+model_name: Qwen/Qwen3.5-0.8B
+layer: 18
+hook: mlp                  # 'layer' (residual stream input) or 'mlp' (mlp input)
+
+data:
+  name: HuggingFaceFW/fineweb-edu
+  subset: sample-10BT
+  sequence_length: 256
+  batch_size: 32
+
+steps: 1100                # extract 100 over the typical train budget (1024); different
+                           # tokenizers strip differently, so leave a buffer
+seed: 0
+
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: data/logs/${now:%Y-%m-%d}/${now:%H-%M-%S}

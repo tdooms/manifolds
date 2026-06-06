@@ -1,8 +1,0 @@
-node_modules/
-dist/
-.svelte-kit/
-.vite/
-static/data
-_logs/
-test-results/
-playwright-report/

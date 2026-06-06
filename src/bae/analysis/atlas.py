@@ -1,21 +1,12 @@
-"""Atlas — the dashboard's static dataset (one folder per AE under ``artifacts/manifolds/``).
-
-The frontend owns the schemas (Zod under ``frontend/src/lib/schemas/atlas.ts``);
-this module is a dumb producer. Two functions: :func:`active` looks up which
-atlas the dashboard currently points at, :func:`write` lays out a fresh one."""
+"""Atlas — static dataset per AE under ``artifacts/manifolds/``. One function:
+:func:`write` lays out a fresh atlas at the given path. The rendering frontend
+lives in a separate repo and consumes this output."""
 import json
 import pathlib
 
 import polars as pl
 
-from bae import MANIFOLDS
 from bae.analysis import manifold
-
-
-def active() -> pathlib.Path:
-    """Atlas the frontend currently points at, per ``frontend/src/lib/manifest.json``."""
-    m = json.loads(pathlib.Path("frontend/src/lib/manifest.json").read_text())
-    return MANIFOLDS / m["base"] / m["name"]
 
 
 def write(out: pathlib.Path, payload: dict) -> None:

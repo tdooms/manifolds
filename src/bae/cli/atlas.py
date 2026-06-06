@@ -1,16 +1,14 @@
-"""Bake the dashboard atlas for one autoencoder. One command, one path.
+"""Bake the static atlas for one autoencoder — the dataset the external dashboard reads.
 
-    uv run dashboard artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-a3e-1
-    uv run dashboard <weights> sample                     # atlas only, no Claude
-    uv run dashboard <weights> describe                   # full Claude labels (existing atlas)
-    uv run dashboard <weights> sample describe repoint    # everything, explicit
+    uv run atlas artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-a3e-1
+    uv run atlas <weights> sample                     # atlas only, no Claude
+    uv run atlas <weights> describe                   # Claude labels (existing atlas)
 
 Default (no positional) = ``sample describe`` (the canonical full pipeline).
-``repoint`` is opt-in because it touches the frontend manifest.
 
 Streams the activation cache, builds the per-latent manifolds, lays out the atlas
-under ``artifacts/manifolds/<base>/<name>/``. The frontend owns the schemas
-(``frontend/src/lib/schemas/atlas.ts``); this CLI is a dumb producer.
+under ``artifacts/manifolds/<base>/<name>/``. The rendering dashboard lives in a
+separate repo and consumes this output.
 """
 import argparse
 import json
@@ -21,7 +19,7 @@ import polars as pl
 import torch
 from loguru import logger
 from torch import Tensor
-from transformers import AutoConfig, AutoTokenizer
+from transformers import AutoTokenizer
 
 from bae import ACTIVATIONS, MANIFOLDS, WEIGHTS, Autoencoder
 from bae.analysis import EPSILON, atlas, manifold
@@ -36,11 +34,8 @@ SEQ_LEN = 256
 STEPS = 1024                                                                # ~8M tokens streamed
 SAMPLES_PER_LATENT = 1 << 13                                                # 8K tokens kept per latent
 
-# HF model id → human-readable label. Add models here as needed.
-MODELS = {"Qwen/Qwen3.5-0.8B": "Qwen 3.5 0.8B"}
-
-PHASES = ("sample", "describe", "repoint")
-DEFAULT_PHASES = ("sample", "describe")                                     # repoint opt-in: touches frontend
+PHASES = ("sample", "describe")
+DEFAULT_PHASES = ("sample", "describe")
 
 
 def compute_atlas(ae: Autoencoder, cache: Activations, latent_ids: Tensor,
@@ -118,28 +113,6 @@ def describe(out: pathlib.Path) -> None:
     logger.info(f"describe done — {len(merged)} labels, {len(todo)} freshly Claude-labeled")
 
 
-def repoint(weights: pathlib.Path, src: dict, cache_base: str, name: str) -> None:
-    """Write ``frontend/src/lib/manifest.json`` — single source of truth for which AE the
-    frontend is pointed at. ``model`` is the HF model's own facts; ``config`` is a declared
-    subset of the AE Config so a rename doesn't silently leak into the frontend."""
-    cfg = json.loads((weights / "config.json").read_text())
-    # Multimodal Qwen3.5 nests text knobs under ``text_config``; flat models expose them at the top.
-    hf = AutoConfig.from_pretrained(src["model_name"]).to_dict()
-    text = hf.get("text_config", hf)
-    manifest = {
-        "base": cache_base,
-        "base_display": MODELS.get(src["model_name"], src["model_name"]),
-        "name": name,
-        "name_display": f"layer {src['layer']}",
-        "model": {"d_model": text["hidden_size"], "layers": text["num_hidden_layers"],
-                  "vocab": text["vocab_size"], "ctx": text["max_position_embeddings"]},
-        "config": {k: cfg[k] for k in ("kind", "d_model", "d_latent", "alpha")} |
-                  {"layer": src["layer"], "hook": src["hook"]},
-    }
-    pathlib.Path("frontend/src/lib/manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    logger.info(f"repointed → {cache_base}/{name} (layer {src['layer']}, {cfg['kind']})")
-
-
 def main() -> None:
     torch.set_grad_enabled(False)
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
@@ -162,8 +135,6 @@ def main() -> None:
         sample(weights, src, cache_base, name, out, args.limit)
     if "describe" in phases:
         describe(out)
-    if "repoint" in phases:
-        repoint(weights, src, cache_base, name)
     logger.info(f"done in {time.time()-t0:.1f}s")
 
 

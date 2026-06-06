@@ -56,11 +56,10 @@ _ = _theme
 
 # Figure registry: name → (prepare, plot). Explicit beats `importlib`. Each
 # module's `prepare` / `plot` reads `figures.MODEL_NAME` / `BASE` / `ALPHAS`.
-from bae.figures import composites, feature, layers, pareto, similarity  # noqa: E402
+from bae.figures import composites, layers, pareto, similarity  # noqa: E402
 
 FIGURES = {
     "composites":   (composites.prepare,        composites.plot),
-    "feature":      (feature.prepare,           feature.plot),
     "layers":       (layers.prepare,            layers.plot),
     "layers_gemma": (layers.prepare_gemma,      layers.plot_gemma),
     "layers_llama": (layers.prepare_llama,      layers.plot_llama),

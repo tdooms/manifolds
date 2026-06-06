@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-CLIS = ("train", "extract", "figure", "dashboard", "cluster", "collapse", "record", "evaluate")
+CLIS = ("train", "extract", "evaluate", "figure", "collapse", "atlas", "cluster")
 
 
 @pytest.mark.parametrize("name", CLIS)
@@ -17,7 +17,7 @@ def test_module_imports(name):
     importlib.import_module(f"bae.cli.{name}")
 
 
-@pytest.mark.parametrize("name", ("figure", "dashboard"))
+@pytest.mark.parametrize("name", ("figure", "atlas"))
 def test_help_runs(name):
     """argparse-based CLIs respond to ``--help`` without touching weights or GPU.
     Hydra-based ones (train, extract) are excluded — Hydra's ``--help`` prints the

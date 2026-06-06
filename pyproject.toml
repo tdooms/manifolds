@@ -23,13 +23,9 @@ dependencies = [
     "hf_xet",
     "jupyter",
     "ipykernel",
-    "numba>=0.61",
-    "quimb",
-    "bidict",
     "scikit-learn",
     "plotly",
     "accelerate",
-    "cmaes",
     "umap-learn",
     "hydra-core",
     "omegaconf",
@@ -38,12 +34,7 @@ dependencies = [
     "pyarrow>=22.0.0",
     "loguru>=0.7.3",
     "beartype>=0.18",
-    "kahypar",
-    "playwright>=1.50.0",
-    "imageio-ffmpeg>=0.6.0",
-    "cotengra>=0.7.5",
     "matplotlib>=3.10.9",
-    "jax[cuda12]>=0.10.0",
 ]
 
 [project.optional-dependencies]
@@ -84,12 +75,11 @@ testpaths = ["tests"]
 [project.scripts]
 train = "bae.cli.train:main"
 extract = "bae.cli.extract:main"
-figure = "bae.cli.figure:main"
-dashboard = "bae.cli.dashboard:main"
-cluster = "bae.cli.cluster:main"
-collapse = "bae.cli.collapse:main"
-record = "bae.cli.record:main"
 evaluate = "bae.cli.evaluate:main"
+figure = "bae.cli.figure:main"
+collapse = "bae.cli.collapse:main"
+atlas = "bae.cli.atlas:main"
+cluster = "bae.cli.cluster:main"
 
 [build-system]
 requires = ["hatchling"]
