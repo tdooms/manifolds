@@ -33,38 +33,13 @@ _HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")
 def _build_optimizers(cfg: DictConfig, autoencoder: Autoencoder) -> list[torch.optim.Optimizer]:
     """Dispatch over `cfg.optimizer`. Canonical = Aurora on all matrix params.
 
-    Research-grade CP-factor variants (`cpaurora*`) live in
-    `workspace/research/cp_aurora.py` and are wired in by lazy import. Free
-    function (not a classmethod) because the class isn't known until the
-    config string is parsed — registry, not factory.
+    The research-grade CP-factor variants (`cpaurora*`) were extracted to the
+    standalone `tensor-optimizers` repo; `aurora` is the only value here.
     """
     params = list(autoencoder.parameters())
     if cfg.optimizer == "aurora":
-        return [Aurora(params, lr=cfg.muon_lr, weight_decay=cfg.muon_wd)]
-    if cfg.optimizer in ("cpaurora", "cpaurora_diag", "cpaurora_sym"):
-        if not isinstance(autoencoder, Composite) or autoencoder.composition is None:
-            raise ValueError(
-                f"optimizer={cfg.optimizer!r} requires a CP-factorized AE; "
-                f"got kind={autoencoder.config.kind!r}"
-            )
-        from workspace.research.cp_aurora import CPAurora, CPAuroraDiagonal, CPAuroraSym
-        cp_cls = {
-            "cpaurora": CPAurora,
-            "cpaurora_diag": CPAuroraDiagonal,
-            "cpaurora_sym": CPAuroraSym,
-        }[cfg.optimizer]
-        composition = autoencoder.composition
-        cp = cp_cls(
-            autoencoder.left.weight, autoencoder.right.weight, c_module=composition,
-            lr=cfg.muon_lr, weight_decay=cfg.cp_aurora_wd_lr,
-            eps_M_rel=cfg.cp_aurora_eps_M_rel,
-            pp_iterations=cfg.cp_aurora_pp_iterations,
-            pp_beta=cfg.cp_aurora_pp_beta,
-        )
-        return [cp, Aurora([composition.weight], lr=cfg.muon_lr, weight_decay=cfg.muon_wd)]
-    raise ValueError(
-        f"unknown optimizer={cfg.optimizer!r}; expected aurora / cpaurora{{,_diag,_sym}}."
-    )
+        return [Aurora(params, lr=cfg.lr, weight_decay=cfg.wd)]
+    raise ValueError(f"unknown optimizer={cfg.optimizer!r}; expected aurora.")
 
 
 @hydra.main(config_path="conf", config_name="train", version_base=None)

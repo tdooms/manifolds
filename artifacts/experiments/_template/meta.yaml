@@ -14,7 +14,7 @@ config:                                      # resolved Hydra config or inline k
   base_model: <e.g. qwen3.5-0.8b>
   layer: <int>
   hook: <e.g. mlp>
-  kind: <atomic | composite | quadratic | baseline | symcomposite | ...>
+  kind: <atomic | composite | quadratic | baseline>
   d_model: <int>
   d_hidden: <int | null>
   d_latent: <int>
@@ -22,7 +22,7 @@ config:                                      # resolved Hydra config or inline k
   k: <int | null>                            # baseline only
   steps: <int>
   batch_size: <int>
-  optimizer: <muon | adamw | aurora | cp_aurora>
+  optimizer: <muon | adamw | aurora>
   seed: <int>
 
 # Pointers to artefacts

@@ -2,7 +2,7 @@
 
 Examples:
 
-    uv run python -m bae.cli.evaluate artifacts/weights/qwen3.5-0.8b-l18-mlp/symcomposite-...
+    uv run python -m bae.cli.evaluate artifacts/weights/qwen3.5-0.8b-l18-mlp/composite-...
     uv run python -m bae.cli.evaluate artifacts/weights/qwen3.5-0.8b-l18-mlp --include '*aurora*'
     uv run python -m bae.cli.evaluate artifacts/weights/.../ae1 artifacts/weights/.../ae2 --pairwise
     uv run python -m bae.cli.evaluate artifacts/weights/.../ae --scope weight --fresh

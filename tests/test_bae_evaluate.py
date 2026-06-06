@@ -2,7 +2,6 @@ import json
 
 import polars as pl
 import pytest
-import torch
 
 from bae import Autoencoder
 from bae.analysis import metrics
@@ -66,36 +65,5 @@ def test_weight_summary_handles_bilinear_without_composition_and_linear_baseline
     assert "weight/khatri_rao_kappa/worst" not in atomic_summary
     assert "weight/decoder/effective_rank" in baseline_summary
     assert "weight/pair_cos_max/mean" in baseline_summary
-
-
-def test_activation_summary_reports_symmetric_antisym_term():
-    torch.manual_seed(0)
-    ae = Autoencoder.from_config(
-        kind="symcomposite", d_model=4, d_hidden=8, d_latent=4, alpha=0.0, tiles=1,
-    ).float()
-    acts = torch.randn(16, 4)
-
-    summary = metrics.activation_summary(ae, acts)
-
-    assert "acts/antisym_nmse/mean" in summary
-    assert "acts/dual_frame_probe/sub_frame_gap_nmse/mean" in summary
-    assert summary["acts/dual_frame_probe/sub_dual_nmse/mean"] <= summary[
-        "acts/dual_frame_probe/sub_tied_nmse/mean"
-    ] + 1e-5
-    assert summary["acts/storage_nmse/mean"] >= summary["acts/nmse/mean"]
-
-
-def test_activation_summary_reports_traceless_trace_term():
-    torch.manual_seed(1)
-    ae = Autoencoder.from_config(
-        kind="symtr0composite", d_model=4, d_hidden=8, d_latent=4, alpha=0.0, tiles=1,
-    ).float()
-    acts = torch.randn(16, 4)
-
-    summary = metrics.activation_summary(ae, acts)
-
-    assert "acts/trace_nmse/mean" in summary
-    assert "acts/antisym_nmse/mean" in summary
-    assert summary["acts/storage_nmse/mean"] >= summary["acts/nmse/mean"]
 
 

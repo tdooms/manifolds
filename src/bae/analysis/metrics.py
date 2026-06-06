@@ -24,7 +24,7 @@ from bae import Autoencoder
 from bae.analysis import EPSILON, ZERO_THRESHOLD
 from bae.analysis.similarity import cross_gram, frobenius, hungarian
 from bae.baseline import Baseline
-from bae.composite import Composite, SymmetricComposite
+from bae.composite import Composite
 from bae.primitive import Primitive
 
 FIRE_THRESHOLD = 1e-3                                                       # |h| > this counts as firing
@@ -32,11 +32,6 @@ DEAD_LATENT_FIRING_RATE = 1e-3                                              # fi
 SIMILARITY_THRESHOLDS: tuple[float, ...] = (0.9, 0.95, 0.99)                # |cos(B_k, B_k')| ≥ t = duplicate
 DEAD_ROW_LEVERAGE_RATIO = 0.5                                               # leverage < this·target = dead
 ACTIVATION_CHUNK = 8192                                                     # tokens per chunk; bounds peak VRAM
-DUAL_FRAME_MAX_LATENTS = 1024                                               # exact dual probe subspace
-DUAL_FRAME_MAX_ATOMS = 12288                                                # caps temporary atom Gram blocks
-DUAL_FRAME_ATOM_CHUNK = 2048                                                # hidden-atom block for sub-Gram assembly
-DUAL_FRAME_EIG_TOL_REL = 1e-5
-DUAL_FRAME_RIDGE_REL = 1e-4
 
 
 # ── weight-side primitives ───────────────────────────────────────────────────
@@ -140,132 +135,6 @@ def _latent_gram(ae: Autoencoder) -> Tensor | None:
     return None
 
 
-@torch.no_grad()
-def _select_dual_probe_support(ae: Autoencoder, latent_energy: Tensor) -> tuple[Tensor, Tensor] | None:
-    """Pick a sparse, high-energy latent subset whose atom union is small enough
-    for an exact canonical-dual probe.
-
-    Final sparse checkpoints have only O(10) atoms per row, so a 512-latent
-    probe usually fits. Dense checkpoints are intentionally skipped: exact
-    canonical dual over all 8192 rows is not a cheap activation metric.
-    """
-    C_abs = ae.composition.weight.detach().abs()
-    order = latent_energy.argsort(descending=True)
-    n_latents = min(DUAL_FRAME_MAX_LATENTS, order.numel())
-    while n_latents > 0:
-        latent_idx = order[:n_latents]
-        atom_score = C_abs[latent_idx].sum(dim=0)
-        atom_idx = (atom_score > ZERO_THRESHOLD).nonzero(as_tuple=True)[0]
-        if atom_idx.numel() == 0:
-            return None
-        if atom_idx.numel() <= DUAL_FRAME_MAX_ATOMS:
-            return latent_idx, atom_idx
-        n_latents //= 2
-    return None
-
-
-@torch.no_grad()
-def _symmetric_latent_subgram(ae: Autoencoder, latent_idx: Tensor, atom_idx: Tensor) -> Tensor:
-    """Exact ``K = W_sub W_sub^T`` in the symmetric quotient for selected latents.
-
-    Computes ``C_sub G_sym C_sub^T`` by hidden-atom blocks so we never
-    materialise the full ``|atoms| x |atoms|`` Gram.
-    """
-    C = ae.composition.weight[latent_idx][:, atom_idx].float()
-    L = ae.left.weight[atom_idx].float()
-    R = ae.right.weight[atom_idx].float()
-
-    K = torch.zeros((latent_idx.numel(), latent_idx.numel()), device=C.device, dtype=torch.float32)
-    Ct = C.T.contiguous()
-    for start in range(0, atom_idx.numel(), DUAL_FRAME_ATOM_CHUNK):
-        end = min(start + DUAL_FRAME_ATOM_CHUNK, atom_idx.numel())
-        Li = L[start:end]
-        Ri = R[start:end]
-        G_block = 0.5 * ((Li @ L.T) * (Ri @ R.T) + (Li @ R.T) * (Ri @ L.T))
-        K.add_(C[:, start:end] @ G_block @ Ct)
-    return 0.5 * (K + K.T)
-
-
-@torch.no_grad()
-def _dual_frame_probe(ae: Autoencoder, acts: Tensor, latent_energy: Tensor) -> dict[str, float]:
-    """Subset diagnostic for the canonical-dual frame gap.
-
-    The reported MSEs are for the selected latent subspace, not the full model.
-    That keeps the metric cheap while directly testing whether tied decoding is
-    paying a frame-conditioning tax in the high-signal part of the learned span.
-    """
-    if ae.config.kind != "symcomposite" or ae.composition is None:
-        return {}
-
-    support = _select_dual_probe_support(ae, latent_energy)
-    if support is None:
-        return {}
-    latent_idx, atom_idx = support
-    K = _symmetric_latent_subgram(ae, latent_idx, atom_idx)
-
-    evals, U = torch.linalg.eigh(K)
-    max_eval = evals.max().clamp_min(EPSILON)
-    keep = evals > DUAL_FRAME_EIG_TOL_REL * max_eval
-    if not bool(keep.any()):
-        return {}
-
-    kept_evals = evals[keep].clamp_min(EPSILON)
-    kept_U = U[:, keep]
-    p = kept_evals / kept_evals.sum().clamp_min(EPSILON)
-    eff_rank = torch.exp(-(p * p.clamp_min(EPSILON).log()).sum())
-
-    ridge = DUAL_FRAME_RIDGE_REL * K.diagonal().mean().clamp_min(EPSILON)
-    A = K + ridge * torch.eye(K.shape[0], device=K.device, dtype=K.dtype)
-    chol, info = torch.linalg.cholesky_ex(A)
-
-    n = 0
-    tied_sum = torch.zeros((), device=K.device)
-    dual_sum = torch.zeros((), device=K.device)
-    ridge_sum = torch.zeros((), device=K.device)
-
-    for chunk in acts.split(ACTIVATION_CHUNK):
-        chunk = _normalise_tokens(chunk)
-        h = ae.encode(chunk)[:, latent_idx].float()
-        target = chunk.square().sum(dim=-1).square().float()
-
-        tied = target - 2 * h.square().sum(dim=-1) + (h @ K * h).sum(dim=-1)
-        hU = h @ kept_U
-        dual = target - (hU.square() / kept_evals).sum(dim=-1)
-
-        if bool((info == 0).all()):
-            u = torch.cholesky_solve(h.T, chol).T
-        else:
-            u = torch.linalg.solve(A, h.T).T
-        ridge_mse = target - 2 * (h * u).sum(dim=-1) + (u @ K * u).sum(dim=-1)
-
-        tied_sum.add_(tied.clamp_min(0).sum())
-        dual_sum.add_(dual.clamp_min(0).sum())
-        ridge_sum.add_(ridge_mse.clamp_min(0).sum())
-        n += chunk.size(0)
-
-    tied_mean = tied_sum / n
-    dual_mean = dual_sum / n
-    ridge_mean = ridge_sum / n
-    gap = (tied_mean - dual_mean).clamp_min(0)
-    diag = K.diagonal()
-    return {
-        "acts/dual_frame_probe/latents": float(latent_idx.numel()),
-        "acts/dual_frame_probe/atoms": float(atom_idx.numel()),
-        "acts/dual_frame_probe/sub_tied_nmse/mean": tied_mean.item(),
-        "acts/dual_frame_probe/sub_dual_nmse/mean": dual_mean.item(),
-        "acts/dual_frame_probe/sub_dual_ridge_nmse/mean": ridge_mean.item(),
-        "acts/dual_frame_probe/sub_frame_gap_nmse/mean": gap.item(),
-        "acts/dual_frame_probe/sub_frame_gap_over_tied": (gap / tied_mean.clamp_min(EPSILON)).item(),
-        "acts/dual_frame_probe/eig_min": evals.min().item(),
-        "acts/dual_frame_probe/eig_median": evals.median().item(),
-        "acts/dual_frame_probe/eig_max": evals.max().item(),
-        "acts/dual_frame_probe/eig_effective_rank": eff_rank.item(),
-        "acts/dual_frame_probe/eig_keep_fraction": keep.float().mean().item(),
-        "acts/dual_frame_probe/diag_min": diag.min().item(),
-        "acts/dual_frame_probe/diag_median": diag.median().item(),
-        "acts/dual_frame_probe/diag_max": diag.max().item(),
-    }
-
 
 # ── activation-side streaming accumulator ────────────────────────────────────
 
@@ -307,30 +176,11 @@ def _accumulate(ae: Autoencoder, acts: Tensor) -> dict[str, Tensor]:
     l1 = torch.zeros(d_latent, device=device)
     l2sq = torch.zeros(d_latent, device=device)
     nmse_parts: list[Tensor] = []
-    storage_nmse_parts: list[Tensor] = []
-    antisym_parts: list[Tensor] = []
-    trace_parts: list[Tensor] = []
 
     for chunk in acts.split(ACTIVATION_CHUNK):
         chunk = _normalise_tokens(chunk)
         z = ae.encode(chunk)
-        if isinstance(ae, SymmetricComposite):
-            parts = ae.reconstruction_parts(z, chunk)
-            if len(parts) == 5:
-                recon_sq, sym_recon_sq, storage_recon_sq, cross, target = parts
-                trace_parts.append((sym_recon_sq - recon_sq).clamp_min(0) / target.clamp_min(1e-6))
-                antisym = (storage_recon_sq - sym_recon_sq).clamp_min(0)
-            elif len(parts) == 4:
-                recon_sq, storage_recon_sq, cross, target = parts
-                antisym = (storage_recon_sq - recon_sq).clamp_min(0)
-            else:
-                raise RuntimeError(f"expected reconstruction_parts length 4 or 5, got {len(parts)}")
-            storage_nmse_parts.append(
-                ((storage_recon_sq - 2 * cross + target) / target.clamp_min(1e-6)).clamp_min(0)
-            )
-            antisym_parts.append(antisym / target.clamp_min(1e-6))
-        else:
-            recon_sq, cross, target = ae.reconstruction(z, chunk)
+        recon_sq, cross, target = ae.reconstruction(z, chunk)
         zc = z - mu
 
         fire_count.add_((z.abs() > FIRE_THRESHOLD).float().sum(dim=0))
@@ -339,14 +189,8 @@ def _accumulate(ae: Autoencoder, acts: Tensor) -> dict[str, Tensor]:
         l2sq.add_(zc.square().sum(dim=0))
         nmse_parts.append(((recon_sq - 2 * cross + target) / target.clamp_min(1e-6)).clamp_min(0))
 
-    out = {"fire_count": fire_count, "abs_max": abs_max, "l1": l1, "l2sq": l2sq, "latent_sq": latent_sq,
-           "nmse": torch.cat(nmse_parts)}
-    if antisym_parts:
-        out["antisym_nmse"] = torch.cat(antisym_parts)
-        out["storage_nmse"] = torch.cat(storage_nmse_parts)
-    if trace_parts:
-        out["trace_nmse"] = torch.cat(trace_parts)
-    return out
+    return {"fire_count": fire_count, "abs_max": abs_max, "l1": l1, "l2sq": l2sq,
+            "latent_sq": latent_sq, "nmse": torch.cat(nmse_parts)}
 
 
 # ── cross-AE ─────────────────────────────────────────────────────────────────
@@ -441,26 +285,4 @@ def activation_summary(ae: Autoencoder, acts: Tensor) -> dict[str, float]:
         "acts/nmse/p90": nmse.quantile(0.90).item(),
         "acts/nmse/p99": nmse.quantile(0.99).item(),
     }
-    if "antisym_nmse" in acc:
-        antisym = acc["antisym_nmse"]
-        storage = acc["storage_nmse"]
-        out |= {
-            "acts/antisym_nmse/mean": antisym.mean().item(),
-            "acts/antisym_nmse/median": antisym.median().item(),
-            "acts/antisym_nmse/p90": antisym.quantile(0.90).item(),
-            "acts/storage_nmse/mean": storage.mean().item(),
-            "acts/storage_nmse/median": storage.median().item(),
-            "acts/storage_nmse/p90": storage.quantile(0.90).item(),
-            "acts/antisym_over_storage/mean": (
-                antisym.mean() / storage.mean().clamp_min(EPSILON)
-            ).item(),
-        }
-    if "trace_nmse" in acc:
-        trace = acc["trace_nmse"]
-        out |= {
-            "acts/trace_nmse/mean": trace.mean().item(),
-            "acts/trace_nmse/median": trace.median().item(),
-            "acts/trace_nmse/p90": trace.quantile(0.90).item(),
-        }
-    out |= _dual_frame_probe(ae, acts, acc["latent_sq"])
     return out

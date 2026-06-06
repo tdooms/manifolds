@@ -47,8 +47,8 @@ def polar(G: torch.Tensor) -> torch.Tensor:
 @torch.no_grad()
 def aurora_project(G, pp_iterations=2, pp_beta=0.5, eps=1e-7):
     """Leverage-uniform polar projection — the body of the official :func:`aurora`
-    update rule (Tilde lines 81-102) factored out so other optimisers (CPAurora)
-    can reuse it. Same algorithm, same defaults; not byte-distinguishable from the
+    update rule (Tilde lines 81-102) factored out as a standalone function. Same
+    algorithm, same defaults; not byte-distinguishable from the
     inline form. For a square input, falls through to plain :func:`polar`; otherwise
     iteratively orthogonalises while preconditioning row norms toward ``√(n/m)``."""
     m, n = G.size(-2), G.size(-1)

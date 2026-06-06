@@ -82,9 +82,8 @@ Bias-free, `(n, d_model)` flat input. Bilinear forward `f = (Lx) ⊙ (Rx)`; loss
 | Kind | Class | Has `C`? | Sparsifier | Notes |
 | --- | --- | --- | --- | --- |
 | `atomic` | `Primitive` | no | n/a | bilinear product is the latent |
-| `composite` | `Composite` | yes | on (`support=0.001`) | masked `C` at train time |
+| `composite` | `Composite` | yes | on (`support=0.001`) | masked `C` at train time; symmetric-quotient recon |
 | `quadratic` | `Quadratic(Composite)` | yes | off | subclass overrides `sparsify → []`; save name omits `-b{bot}-` |
-| `symcomposite`, `symcentercomposite`, `symtr0composite` | `Symmetric*Composite` | yes | on | Composite in the symmetric / centered / traceless-symmetric quadratic quotient |
 | `baseline` | `Baseline` | no | n/a | linear top-k SAE; vector reconstruction |
 
 Each class implements `encode(x) → latent` + `reconstruction(latent, x) → (recon_sq, cross, target)`. The parent owns the loss assembly and the density penalty; the triple unifies bilinear (target = ‖x‖⁴) with vector-recon `Baseline` (target = ‖x‖²) under a single `loss_fn`.
@@ -135,11 +134,10 @@ Layer sweeps, α-sweeps, privileged checkpoints, Aurora optimizer comparison —
 src/
   bae/
     base.py            Config + Autoencoder ABC + save/from_path + canonicalize
-    composite.py       Composite (kind="composite") + Quadratic(Composite) + Symmetric{,Centered,Traceless} variants
+    composite.py       Composite (kind="composite") + Quadratic(Composite)
     primitive.py       Primitive (kind="atomic")
     baseline.py        Baseline (kind="baseline") — linear top-k SAE
     aurora.py          Aurora optimizer (paper reproduction)
-    cp_aurora.py       CP-factored Aurora variant
     analysis/          manifold, spectrum, similarity, atlas, forms, metrics
     cli/               train, extract, dashboard, cluster, figure, collapse, record, evaluate
     figures/           paper figure modules

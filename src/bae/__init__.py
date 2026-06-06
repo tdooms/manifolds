@@ -2,9 +2,6 @@
 
 * :class:`Autoencoder` — registry-aware base; subclasses register via ``kind="..."``.
 * :class:`Composite` (kind=``"composite"``) — composition matrix ``C`` with sparsifier on at train time.
-* :class:`SymmetricComposite` (kind=``"symcomposite"``) — Composite in the symmetric quadratic quotient.
-* :class:`SymmetricCenteredComposite` (kind=``"symcentercomposite"``) — centered symmetric residuals.
-* :class:`TracelessSymmetricComposite` (kind=``"symtr0composite"``) — symmetric residual quotient.
 * :class:`Quadratic` (kind=``"quadratic"``) — Composite with sparsifier off; full ``C``.
 * :class:`Primitive` (kind=``"atomic"``) — bilinear product *is* the latent, no ``C``.
 * :class:`Baseline` (kind=``"baseline"``) — linear top-k SAE baseline (vector reconstruction).
@@ -39,13 +36,7 @@ MANIFOLDS = ARTIFACTS / "manifolds"
 # Subclass imports go after the constants so ``base.py`` can import the constants from us.
 from bae.base import Autoencoder, Config  # noqa: E402
 from bae.baseline import Baseline  # noqa: E402
-from bae.composite import (  # noqa: E402
-    Composite,
-    Quadratic,
-    SymmetricCenteredComposite,
-    SymmetricComposite,
-    TracelessSymmetricComposite,
-)
+from bae.composite import Composite, Quadratic  # noqa: E402
 from bae.primitive import Primitive  # noqa: E402
 
 __all__ = [
@@ -55,7 +46,4 @@ __all__ = [
     "Config",
     "Primitive",
     "Quadratic",
-    "SymmetricCenteredComposite",
-    "SymmetricComposite",
-    "TracelessSymmetricComposite",
 ]
