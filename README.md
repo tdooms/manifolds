@@ -103,7 +103,7 @@ Layer sweeps, α-sweeps, privileged checkpoints, Aurora optimizer comparison —
 - **Loss is per-token cosine-sim distance** against the pure quadratic `xxᵀ`: `error = ‖recon − xxᵀ‖² / ‖x‖⁴`, mean over tokens, in `[0, 1]` (after a `clamp_min` on the divisor).
 - **Manifold colour is non-negative.** Uses `|B| = V diag(|λ|) Vᵀ` so interfering eigvecs never cancel.
 - **No CWD-relative artifacts.** `WEIGHTS` / `ACTIVATIONS` / `MANIFOLDS` are anchored to the repo root; commands work from any subdir.
-- **`workspace/`** holds research scratch (autoresearch harness, throw-away scripts). Nothing under `workspace/` ships with the package.
+- **Canonical locations.** Two tiers — transient gitignored, production tracked. Hydra runs land in `data/logs/<date>/<time>/` (including `train.log`); wandb under `data/logs/wandb/`. Transient code lives in `workspace/transient/`, transient outputs in `artifacts/scratch/`. Never `&> some.log` inside `workspace/transient/` — Hydra captures stdout already, and ad-hoc redirects belong in `artifacts/scratch/`.
 - **`artifacts/reports/`** is tracked: distilled audit and design notes. Single-experiment logs (Hypothesis / Method / Result / Learning / Surprises) live one drawer over at [artifacts/experiments/](artifacts/experiments/). Everything else under `artifacts/` is gitignored.
 
 ## Repository layout

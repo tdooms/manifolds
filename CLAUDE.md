@@ -33,6 +33,23 @@ Universal principles and coding conventions live in `~/mind-palace/AGENTS.md`.
 After concluded experiments: `/log-experiment`. To audit recurring
 patterns: `/audit-experiments`. Logs at `artifacts/experiments/`.
 
-## Where artifacts live
+## Where things live (canonical)
 
-`artifacts/`: figures, reports, checkpoints, experiment logs.
+Two tiers per `garden-project-organization`: transient is gitignored,
+production is tracked.
+
+- **Hydra runs**: `data/logs/<date>/<time>/` (auto, includes `train.log`)
+- **wandb**: `data/logs/wandb/` (default)
+- **Activation cache**: `data/activations/<base>-l<NN>-<hook>/`
+- **Trained AE weights**: `artifacts/weights/<base>/<name>/`
+- **Atlas data**: `artifacts/manifolds/<base>/<name>/`
+- **Paper figures**: `artifacts/paper/figures/{pdf,png}/<name>.<ext>`
+- **Tracked reports**: `artifacts/reports/<name>.md`
+- **Tracked experiments**: `artifacts/experiments/<topic>/<date>-<slug>.md`
+- **Transient code**: `workspace/transient/` (gitignored)
+- **Transient outputs**: `artifacts/scratch/` (gitignored)
+
+Never `&> some.log` inside `workspace/transient/`. Either let Hydra
+capture stdout (it already writes `train.log` into the run dir), or
+redirect to `artifacts/scratch/`. Hand-managed logs in code dirs
+become orphans no one cleans up.

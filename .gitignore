@@ -21,6 +21,7 @@ workspace/transient/
 
 __pycache__/
 *.pyc
+.coverage
 
 # Editor / OS noise
 .DS_Store
