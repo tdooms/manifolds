@@ -1,11 +1,12 @@
 """Primitive bilinear AE — the simplest variant: latents ``h = (Lx)·(Rx)`` with no
-bottleneck. ``recon = hᵀKh`` with ``K = (LLᵀ) ⊙ (RRᵀ)`` is evaluated tile-by-tile so the
-``d_latent × d_latent`` Gram never materialises.
+bottleneck. ``recon = hᵀKh`` under the symmetric-quotient Gram ``K⁺`` is evaluated
+tile-by-tile so the ``d_latent × d_latent`` Gram never materialises.
 
 :class:`Composite` extends this class: it adds a composition matrix between the bilinear
 features and the latents, overrides ``encode`` and ``reconstruction`` to thread that
 matrix through. The shared :func:`tile_recon_sq` primitive at the top does the actual
-``hᵀKh`` arithmetic in both kinds.
+``hᵀKh`` arithmetic in both kinds, in the symmetric quotient — the only subspace
+the bilinear encoder can represent.
 """
 from itertools import combinations_with_replacement
 
@@ -17,19 +18,31 @@ from bae.base import Autoencoder
 
 def tile_recon_sq(g: torch.Tensor, left: torch.Tensor, right: torch.Tensor,
                   tile_pairs: list[tuple[int, int]]) -> torch.Tensor:
-    """``Σ_{(i,j) ∈ tile_pairs} c_{ij} · ⟨g_i, g_j⟩_K`` where ``K_{ij} = (L_i L_jᵀ)·(R_i R_jᵀ)``.
-    Computes the per-token ``hᵀKh`` recon-squared norm tile-pair by tile-pair, so the
-    full ``d_hidden × d_hidden`` Gram never materialises. Off-diagonal pairs (i ≠ j) carry
-    factor 2 (Hermitian symmetry); diagonals carry factor 1.
+    """Per-token ``hᵀKh`` recon-squared norm under the **symmetric-quotient** Gram
+    ``K⁺_{ij} = ½[(L_i L_jᵀ)·(R_i R_jᵀ) + (L_i R_jᵀ)·(R_i L_jᵀ)]``.
+
+    The bilinear encoder ``f_j = (l_j·x)(r_j·x) = xᵀ B_j x`` is symmetric in ``x``,
+    so only the symmetric part of each atom ``B_j = sym(l_j ⊗ r_j)`` is observable.
+    Training against the storage Gram ``(L L)·(R R)`` would penalise antisymmetric
+    energy the encoder cannot produce; the symmetric quotient above is the correct
+    loss target. Tile-pair by tile-pair so the full ``d_hidden × d_hidden`` Gram
+    never materialises; off-diagonal pairs carry factor 2 (Hermitian symmetry),
+    diagonals carry factor 1.
 
     ``g``: ``(..., tiles, hidden_per_tile)`` — Primitive: the latent split by tiles;
     Composite: the latent projected through ``C`` first.
     ``left`` / ``right``: ``(tiles, hidden_per_tile, d_model)`` weight slices.
     ``tile_pairs``: ``[(i, j) for i ≤ j]`` from ``combinations_with_replacement``."""
     pattern = "...h, hl, hr, ...k, kl, kr -> ..."
-    return sum((1 if i == j else 2) * torch.einsum(
-        pattern, g[..., i, :], left[i], right[i], g[..., j, :], left[j], right[j])
-        for i, j in tile_pairs)
+    recon_sq = 0
+    for i, j in tile_pairs:
+        factor = 1 if i == j else 2
+        storage_part = torch.einsum(
+            pattern, g[..., i, :], left[i], right[i], g[..., j, :], left[j], right[j])
+        transpose_part = torch.einsum(
+            pattern, g[..., i, :], left[i], right[i], g[..., j, :], right[j], left[j])
+        recon_sq = recon_sq + factor * 0.5 * (storage_part + transpose_part)
+    return recon_sq
 
 
 def tile_recon_sq_sym_parts(g: torch.Tensor, left: torch.Tensor, right: torch.Tensor,

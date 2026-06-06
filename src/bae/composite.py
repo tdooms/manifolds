@@ -12,8 +12,11 @@ math is :func:`tile_recon_sq`; the shared structure is the cross + target arithm
 ``Quadratic`` is a Composite subclass with ``sparsify -> []`` — same architecture, dense
 ``C`` kept throughout training.
 
-``SymmetricComposite`` is the quotient-space sibling: same encoder and parameter
-storage, but ``recon_sq`` and sparsifier importance use ``sym(l_j r_jᵀ)``.
+``SymmetricComposite`` adds a diagnostic over ``Composite``: the parent trains on
+the symmetric quotient by default (the only subspace the bilinear encoder can
+represent), and this subclass additionally logs the removed antisymmetric energy
+``storage - sym`` for monitoring. Same encoder, parameter storage, and recon
+target as the parent.
 
 ``SymmetricCenteredComposite`` keeps the symmetric quotient but trains on
 batch-centered product-space residuals ``xxᵀ - mean(xxᵀ)``.

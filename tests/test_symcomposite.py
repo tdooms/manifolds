@@ -78,36 +78,6 @@ def test_symcomposite_reconstruction_matches_materialized_symmetric_forms(
     assert torch.allclose(target.double(), x.square().sum(dim=-1).square(), atol=1e-12, rtol=1e-12)
 
 
-def test_symcomposite_loss_is_storage_loss_minus_antisymmetric_energy():
-    torch.manual_seed(1)
-    storage = Autoencoder.from_config(
-        kind="composite", d_model=6, d_hidden=10, d_latent=5, alpha=0.0, tiles=1,
-    ).double()
-    sym = Autoencoder.from_config(
-        kind="symcomposite", d_model=6, d_hidden=10, d_latent=5, alpha=0.0, tiles=1,
-    ).double()
-    _copy_cp_(sym, storage)
-    x = torch.randn(11, 6, dtype=torch.float64)
-
-    latent_storage = storage.encode(x)
-    latent_sym = sym.encode(x)
-    storage_recon_sq, storage_cross, storage_target = storage.reconstruction(latent_storage, x)
-    sym_recon_sq, storage_recon_from_sym, sym_cross, sym_target = sym.reconstruction_parts(latent_sym, x)
-
-    storage_loss = storage_recon_sq - 2 * storage_cross + storage_target
-    sym_loss = sym_recon_sq - 2 * sym_cross + sym_target
-
-    assert torch.allclose(latent_sym, latent_storage, atol=1e-12, rtol=1e-12)
-    assert torch.allclose(storage_recon_from_sym, storage_recon_sq, atol=1e-5, rtol=1e-5)
-    assert torch.all(sym_loss <= storage_loss + 1e-5)
-    assert torch.allclose(
-        (storage_loss - sym_loss).double(),
-        (storage_recon_sq - sym_recon_sq).double(),
-        atol=1e-5,
-        rtol=1e-5,
-    )
-
-
 def test_symcomposite_importance_is_symmetric_atom_norm_and_gauge_invariant():
     torch.manual_seed(2)
     ae = Autoencoder.from_config(
