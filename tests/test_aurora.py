@@ -1,17 +1,18 @@
 """Aurora optimizer — polar primitive + Aurora update + isotropic-leverage claim.
 
-Tests the vendored official Tilde implementation (see :mod:`bae.aurora`). The headline
-test (:func:`test_isotropic_leverage`) is the direct experimental claim from the
-`Aurora blog post <https://blog.tilderesearch.com/blog/aurora>`_: Aurora's update should
-have a tighter row-leverage distribution than plain :func:`polar` when the input is
-anisotropic, with the mean closer to the target ``n/m``.
+Tests the vendored official Tilde implementation (see :mod:`bae.utils.aurora`).
+The headline test (:func:`test_isotropic_leverage`) is the direct experimental
+claim from the `Aurora blog post <https://blog.tilderesearch.com/blog/aurora>`_:
+Aurora's update should have a tighter row-leverage distribution than plain
+:func:`polar` when the input is anisotropic, with the mean closer to the
+target ``n/m``.
 """
 import torch
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from torch.optim import Muon
 
-from bae.aurora import Aurora, aurora, polar
+from bae.utils.aurora import Aurora, aurora, polar
 
 
 @given(data=st.data(), seed=st.integers(min_value=0, max_value=2**31 - 1))

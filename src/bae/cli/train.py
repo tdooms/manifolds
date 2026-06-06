@@ -23,9 +23,8 @@ from torch.backends import opt_einsum
 from tqdm import tqdm
 
 from bae import WEIGHTS, Autoencoder
-from bae.aurora import Aurora
 from bae.composite import Composite, balance_cp_gauge_
-from bae.utils import Activations, Sparsifier
+from bae.utils import Activations, Aurora, Sparsifier
 
 _HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")
 
@@ -39,7 +38,15 @@ def _build_optimizers(cfg: DictConfig, autoencoder: Autoencoder) -> list[torch.o
     params = list(autoencoder.parameters())
     if cfg.optimizer == "aurora":
         return [Aurora(params, lr=cfg.lr, weight_decay=cfg.wd)]
-    raise ValueError(f"unknown optimizer={cfg.optimizer!r}; expected aurora.")
+    if cfg.optimizer == "naturalcp":
+        if not isinstance(autoencoder, Composite) or autoencoder.composition is None:
+            raise ValueError(f"optimizer=naturalcp requires a CP-factorized AE; got kind={autoencoder.config.kind!r}")
+        from tensor_optimizers import NaturalCP
+        return [NaturalCP(
+            autoencoder.left.weight, autoencoder.right.weight, autoencoder.composition.weight,
+            lr=cfg.lr, weight_decay=cfg.wd,
+        )]
+    raise ValueError(f"unknown optimizer={cfg.optimizer!r}; expected aurora / naturalcp.")
 
 
 @hydra.main(config_path="conf", config_name="train", version_base=None)

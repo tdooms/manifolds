@@ -1,5 +1,5 @@
 """Cross-α similarity heatmaps. Both metrics use the per-composite cross-Gram
-``F[k,k'] = ⟨B_k_a, B_k'_b⟩_F`` (one quimb contraction; see analysis.similarity).
+``F[k,k'] = ⟨B_k_a, B_k'_b⟩_F`` (see analysis.similarity).
 
 * **Frobenius**: ``‖F_ab‖_F / √(‖F_aa‖_F · ‖F_bb‖_F)`` — √cosine of the product-
   space tensor ``T = Σ_k B_k ⊗ B_k``. Permutation-invariant.

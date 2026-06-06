@@ -114,11 +114,10 @@ src/bae/
   composite.py       Composite (kind="composite") + Quadratic(Composite)
   primitive.py       Primitive (kind="atomic")
   baseline.py        Baseline (kind="baseline") — linear top-k SAE
-  aurora.py          Aurora optimizer (paper reproduction)
   analysis/          manifold, spectrum, similarity, atlas, forms, metrics
   cli/               train, extract, evaluate, atlas, cluster, figure, collapse
   figures/           paper figure modules
-  utils/             Activations, Sparsifier, hooks
+  utils/             Activations, Aurora, Sparsifier, hooks
 tutorials/           images.ipynb + scrna.ipynb + dinov3.ipynb
 tests/               pytest
 data/                raw activations + logs — gitignored

@@ -2,8 +2,8 @@
 
 :func:`cross_gram` is the cross-AE Frobenius gram of bilinear forms,
 ``F[k, k'] = ⟨B_k^a, B_{k'}^b⟩_F``. The five-matmul polarization identity is
-inlined here (the only callers are this module and the figure scripts under
-``bae.figures.*`` / ``bae.cli.dashboard``); it expects both AEs to be bilinear
+inlined here (the only callers are this module, the figure scripts under
+``bae.figures.*``, and ``bae.cli.atlas``); it expects both AEs to be bilinear
 kinds with ``.left`` / ``.right`` (Primitive, Composite) — calling it on a
 Baseline AE crashes with AttributeError, which is the right loud failure.
 
