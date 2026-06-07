@@ -26,7 +26,7 @@ import torch
 from plotly.subplots import make_subplots
 from safetensors.torch import load_file, save_file
 
-from bae.analysis.metrics import eigvalsh_per_latent, encoder_support, trace_norm_share
+from bae.analysis.metrics import encoder_support, forms, trace_norm_share
 from bae.figures import D_MODEL, load_ae
 from bae.figures.theme import COLORS, INK, fill
 
@@ -45,7 +45,7 @@ def prepare(cache_dir: pathlib.Path) -> None:
     for kind, tag, dims in AES:
         ae = load_ae(kind, ALPHA, tag, dims)
         ids = torch.arange(ae.composition.weight.shape[0], device=ae.composition.weight.device)
-        save_file({"eigvals": eigvalsh_per_latent(ae, ids).float().cpu(),
+        save_file({"eigvals": forms(ae, ids)[0].float().cpu(),
                    "support": encoder_support(ae, ids).cpu().to(torch.int32)},
                   cache_dir / f"{kind}.safetensors")
 

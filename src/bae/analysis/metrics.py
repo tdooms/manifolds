@@ -18,7 +18,6 @@ Three families:
 Every roll-up returns a flat namespaced dict suitable for wandb / JSON / polars.
 """
 import torch
-from einops import einsum
 from scipy.optimize import linear_sum_assignment
 from torch import Tensor
 
@@ -38,23 +37,36 @@ ACTIVATION_CHUNK = 8192                                                     # to
 # ── bilinear forms ───────────────────────────────────────────────────────────
 
 
-def forms(ae: Composite, ids: Tensor) -> Tensor:
-    """Symmetric bilinear forms ``B_k = Σⱼ C[k,j]·(lⱼrⱼᵀ + rⱼlⱼᵀ)/2`` for the requested
-    composite ids. Caller chunks over ``ids`` to bound the ``(m, d_hidden, d_model)``
-    intermediate."""
-    c = ae.composition.weight[ids]
-    sym = einsum(c, ae.left.weight, ae.right.weight, "m h, h a, h b -> m a b")
-    return 0.5 * (sym + sym.transpose(-2, -1))
-
-
-def eigvalsh_per_latent(ae, ids: Tensor, *, chunk: int = 128) -> Tensor:
-    """Full per-latent spectrum of ``B_k`` by batched ``torch.linalg.eigvalsh``.
-    Chunked because the full ``(m, d_model, d_model)`` tensor doesn't fit. Returns ``(m, d_model)``."""
-    m = len(ids)
-    eigvals = torch.empty(m, ae.config.d_model, device=ae.composition.weight.device)
-    for s in range(0, m, chunk):
-        eigvals[s:s + chunk] = torch.linalg.eigvalsh(forms(ae, ids[s:s + chunk]))
-    return eigvals
+def forms(ae: Composite, ids: Tensor, *, chunk: int = 128) -> tuple[Tensor, Tensor]:
+    """Per-latent spectrum + top-3 eigenvectors of ``B_k = Σⱼ C[k,j]·sym(lⱼrⱼᵀ)``, without
+    ever forming the ``d_model × d_model`` operator. ``B_k`` has rank ≤ 2·‖C[k]‖₀, so on its
+    active atoms it factors as ``B_k = W M Wᵀ`` (``W = [Lⱼ | Rⱼ]ᵀ``, ``M = ½[[0,diag c],[diag c,0]]``);
+    a reduced QR ``W = QS`` collapses the spectrum to a tiny ``eigh(S M Sᵀ)`` and lifts its
+    eigenvectors back as ``Q Y``. Atoms padded per chunk to the chunk's max support carry
+    ``c = 0`` and add only zero eigenvalues. Returns ``eigvals (m, d_model)`` (nonzero λ,
+    zero-padded) and ``top3 (m, d_model, 3)`` — the eigenvectors of largest |λ|."""
+    left, right, comp = ae.left.weight, ae.right.weight, ae.composition.weight
+    d = ae.config.d_model
+    eigvals = torch.zeros(len(ids), d, device=comp.device)
+    top3 = torch.zeros(len(ids), d, 3, device=comp.device)
+    for start in range(0, len(ids), chunk):
+        coef_full = comp[ids[start:start + chunk]]                          # (b, h)
+        b = coef_full.shape[0]
+        s = int((coef_full.abs() > ZERO_THRESHOLD).sum(-1).max())          # chunk's max support
+        atoms = coef_full.abs().topk(s, dim=-1).indices                    # (b, s) active atoms by |c|
+        coef = coef_full.gather(-1, atoms).float()                         # (b, s) signed coefficients
+        w = torch.cat([left[atoms], right[atoms]], dim=1).mT.float()       # (b, d, 2s) = [U | V]
+        rows = torch.arange(s, device=comp.device)
+        mid = torch.zeros(b, 2 * s, 2 * s, device=comp.device)             # ½[[0, diag c],[diag c, 0]]
+        mid[:, rows, s + rows] = 0.5 * coef
+        mid[:, s + rows, rows] = 0.5 * coef
+        q, tri = torch.linalg.qr(w, mode="reduced")                        # q (b,d,rk), tri (b,rk,2s)
+        lam, vec = torch.linalg.eigh(tri @ mid @ tri.mT)                   # (b,rk), (b,rk,rk)
+        evecs = q @ vec                                                     # (b,d,rk)
+        eigvals[start:start + b, :lam.shape[-1]] = lam
+        sel = lam.abs().topk(3, dim=-1).indices                            # (b, 3) largest |λ|
+        top3[start:start + b] = evecs.take_along_dim(sel[:, None, :], dim=2)
+    return eigvals, top3
 
 
 def trace_norm_share(eigvals: Tensor) -> Tensor:

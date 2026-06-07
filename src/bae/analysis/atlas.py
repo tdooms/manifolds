@@ -52,15 +52,9 @@ def sample(ae, cache, ids: Tensor, *,
     device = next(ae.parameters()).device
     m = len(ids)
 
-    # Spectrum + top-3 eigvecs by |λ|, batched eigh in chunks (memory budget).
-    eigvals, top3 = [], []
-    for i in range(0, m, chunk):
-        evals, evecs = torch.linalg.eigh(forms(ae, ids[i:i + chunk]))
-        top3_indices = evals.abs().topk(3, dim=-1).indices
-        eigvals.append(evals)
-        top3.append(evecs.take_along_dim(top3_indices[:, None, :], dim=2))
-    eigvals = torch.cat(eigvals)
-    top3 = torch.cat(top3)
+    # Spectrum + top-3 eigvecs by |λ|, via the active-span eigendecomposition
+    # (never materialises the d_model × d_model B_k); chunked for the memory budget.
+    eigvals, top3 = forms(ae, ids, chunk=chunk)
 
     # Pass 1: per-latent mean of h_k over the full stream.
     h_sum = torch.zeros(m, device=device)
