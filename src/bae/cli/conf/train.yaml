@@ -32,11 +32,6 @@ lr: 0.03                   # Aurora learning rate
 wd: 1.0e-3                 # tail-trimmer on Aurora's polar-style updates (singular values ≈ 1, ‖p‖ grows unchecked otherwise)
 seed: 0                    # streaming dataset shuffle + cache shuffle buffer
 
-# Optimizer choice. `aurora` is the canonical default and the only supported
-# value — official Aurora on all params. The research-grade CP-factor variants
-# were extracted to the standalone tensor-optimizers repo.
-optimizer: aurora
-
 sparsifier:
   support: 0.001           # fraction of D weights kept (target after warmup); 1.0 = keep everything
   warmup: 0.5              # anneal mask over the first <warmup> fraction of training

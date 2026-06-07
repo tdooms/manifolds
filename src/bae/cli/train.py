@@ -20,49 +20,9 @@ import wandb
 from omegaconf import DictConfig, OmegaConf
 from torch.backends import opt_einsum
 
-from bae import WEIGHTS, Activations, Aurora, Autoencoder, Composite, Sparsifier
+from bae import WEIGHTS, Activations, Aurora, Autoencoder, Sparsifier
 
 _HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")
-
-
-def _build_optimizers(cfg: DictConfig, autoencoder: Autoencoder) -> list[torch.optim.Optimizer]:
-    """Dispatch over `cfg.optimizer`. Canonical = Aurora on all matrix params.
-
-    The research-grade CP-factor variants (`cpaurora*`) were extracted to the
-    standalone `tensor-optimizers` repo; `aurora` is the only value here.
-    """
-    params = list(autoencoder.parameters())
-    if cfg.optimizer == "aurora":
-        return [Aurora(params, lr=cfg.lr, weight_decay=cfg.wd)]
-    if cfg.optimizer == "naturalcp":
-        if not isinstance(autoencoder, Composite) or autoencoder.composition is None:
-            raise ValueError(f"optimizer=naturalcp requires a CP-factorized AE; got kind={autoencoder.config.kind!r}")
-        from tensor_optimizers import NaturalCP  # ty: ignore[unresolved-import]
-        return [NaturalCP(
-            autoencoder.left.weight, autoencoder.right.weight, autoencoder.composition.weight,
-            lr=cfg.lr, weight_decay=cfg.wd,
-        )]
-    if cfg.optimizer == "cpaurora":
-        if not isinstance(autoencoder, Composite) or autoencoder.composition is None:
-            raise ValueError(f"optimizer=cpaurora requires a CP-factorized AE; got kind={autoencoder.config.kind!r}")
-        from tensor_optimizers import CPAurora  # ty: ignore[unresolved-import]
-        # CP-metric on (L, R_W) with the parametrize-masked C Gram; C itself via Aurora
-        # (the proven sparsified-composite recipe: don't polar-step a masked factor).
-        cp = CPAurora(autoencoder.left.weight, autoencoder.right.weight,
-                      c_module=autoencoder.composition, lr=cfg.lr)
-        return [cp, Aurora([autoencoder.composition.weight], lr=cfg.lr, weight_decay=cfg.wd)]
-    if cfg.optimizer == "cpaurora_diag":
-        if not isinstance(autoencoder, Composite) or autoencoder.composition is None:
-            raise ValueError(
-                f"optimizer=cpaurora_diag requires a CP-factorized AE; got kind={autoencoder.config.kind!r}"
-            )
-        from tensor_optimizers import CPAuroraDiagonal  # ty: ignore[unresolved-import]
-        # Aurora + the cheap per-atom diagonal CP curvature on (L, R_W); C via Aurora.
-        # Same lr/wd as plain aurora — a clean drop-in (reduces to aurora if curvature flat).
-        cp = CPAuroraDiagonal(autoencoder.left.weight, autoencoder.right.weight,
-                              c_module=autoencoder.composition, lr=cfg.lr, weight_decay=cfg.wd)
-        return [cp, Aurora([autoencoder.composition.weight], lr=cfg.lr, weight_decay=cfg.wd)]
-    raise ValueError(f"unknown optimizer={cfg.optimizer!r}; expected aurora / naturalcp / cpaurora / cpaurora_diag.")
 
 
 @hydra.main(config_path="conf", config_name="train", version_base=None)
@@ -102,7 +62,12 @@ def main(cfg: DictConfig) -> None:
             "Delete the directory or change `autoencoder.tags=` to differentiate this run."
         )
 
-    optimizers = _build_optimizers(cfg, autoencoder)
+    from tensor_optimizers import AuroraLR  # ty: ignore[unresolved-import]
+    # AuroraLR in the (L+R, L-R) eigen-chart of the bilinear pair; C via plain Aurora.
+    optimizers = [
+        AuroraLR(autoencoder.left.weight, autoencoder.right.weight, lr=cfg.lr, weight_decay=cfg.wd),
+        Aurora([autoencoder.composition.weight], lr=cfg.lr, weight_decay=cfg.wd),
+    ]
     sparsifier = Sparsifier(autoencoder.sparsify, total_steps=cfg.steps, **cfg.sparsifier)
 
     run = None
