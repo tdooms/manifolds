@@ -20,7 +20,7 @@ import wandb
 from omegaconf import DictConfig, OmegaConf
 from torch.backends import opt_einsum
 
-from bae import WEIGHTS, Activations, Aurora, Autoencoder, Sparsifier
+from bae import WEIGHTS, Activations, Autoencoder, Sparsifier
 
 _HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")
 
@@ -63,10 +63,11 @@ def main(cfg: DictConfig) -> None:
         )
 
     from tensor_optimizers import AuroraLR  # ty: ignore[unresolved-import]
-    # AuroraLR in the (L+R, L-R) eigen-chart of the bilinear pair; C via plain Aurora.
+    # AuroraLR in the (L+R, L-R) eigen-chart of the bilinear pair; Muon on the big C
+    # (5 NS steps vs Aurora's 24 — C is ~97% of the optimiser cost).
     optimizers = [
         AuroraLR(autoencoder.left.weight, autoencoder.right.weight, lr=cfg.lr, weight_decay=cfg.wd),
-        Aurora([autoencoder.composition.weight], lr=cfg.lr, weight_decay=cfg.wd),
+        torch.optim.Muon([autoencoder.composition.weight], lr=cfg.lr, weight_decay=cfg.wd),
     ]
     sparsifier = Sparsifier(autoencoder.sparsify, total_steps=cfg.steps, **cfg.sparsifier)
 
