@@ -1,10 +1,12 @@
-"""Per-composite spectral / manifold analysis — what the dashboard and figures consume.
+"""Per-composite analysis — what the dashboard and figures consume.
 
-``analysis.manifold`` exposes ``sample`` / ``describe`` / ``pack`` / ``write_per_latent``;
-sibling modules ``analysis.similarity`` (cross-AE Frobenius / Hungarian),
-``analysis.spectrum`` (eigvalsh / trace-norm share / encoder support),
-``analysis.metrics`` (weight + activation summaries), and ``analysis.curation``
-(Claude labelling) are imported on-demand by their callers.
+Four modules:
+* :mod:`bae.analysis.metrics` — all numerical primitives + scalar summaries
+  (forms, eigvals, similarity, weight + activation roll-ups).
+* :mod:`bae.analysis.atlas` — per-latent atlas data + I/O (``sample`` /
+  ``describe`` / ``pack`` / ``write``).
+* :mod:`bae.analysis.clusters` — KMeans + per-cluster summary stats.
+* :mod:`bae.analysis.curation` — Claude labelling helpers.
 """
 
 EPSILON = 1e-12                                                             # numerical floor for divisions / clamps

@@ -22,11 +22,9 @@ from torch import Tensor
 from transformers import AutoTokenizer
 
 from bae import ACTIVATIONS, MANIFOLDS, WEIGHTS, Autoencoder
-from bae.analysis import EPSILON, atlas, manifold
+from bae.analysis import EPSILON, atlas
 from bae.analysis.curation import curate_describe
-from bae.analysis.forms import canonicalize
-from bae.analysis.similarity import cross_gram
-from bae.analysis.spectrum import encoder_support
+from bae.analysis.metrics import cross_gram, encoder_support
 from bae.utils import Activations
 
 BATCH_SEQS = 32
@@ -47,13 +45,13 @@ def compute_atlas(ae: Autoencoder, cache: Activations, latent_ids: Tensor,
     # umap emits an ImportWarning at module load (tensorflow optional dep);
     # deferring past pytest's strict warning filter avoids a test-time hard fail.
     from umap import UMAP
-    samples, latents = manifold.sample(ae, cache, latent_ids.cuda(),
+    samples, latents = atlas.sample(ae, cache, latent_ids.cuda(),
                                        steps=STEPS, n_samples=SAMPLES_PER_LATENT)
     F = cross_gram(ae, ae).abs()
     norms = F.diag().sqrt().clamp_min(EPSILON)
     similarity = (F / (norms[:, None] * norms[None, :])).sqrt()             # √|cos(B_k, B_{k'})|
-    latents = manifold.describe(samples, latents, similarity)
-    packed = manifold.pack(samples, cache.sequences)
+    latents = atlas.describe(samples, latents, similarity)
+    packed = atlas.pack(samples, cache.sequences)
 
     # Active token ids = anything referenced by a context window. Decoded once.
     active_ids = sorted(packed["context"].explode().unique().to_list())
@@ -78,7 +76,7 @@ def sample(weights: pathlib.Path, src: dict, cache_base: str, name: str,
            out: pathlib.Path, limit: int | None) -> None:
     """Render the manifold atlas: per-latent feathers + index + vocab + manifest."""
     ae = Autoencoder.from_path(weights).cuda().float()
-    canonicalize(ae)
+    ae.canonicalize_()
     cache = Activations(path=ACTIVATIONS / cache_base, batch_size=BATCH_SEQS, seq_len=SEQ_LEN,
                         model_name=src["model_name"], layer=src["layer"], hook=src["hook"])
 

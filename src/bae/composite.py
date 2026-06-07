@@ -37,6 +37,8 @@ def balance_cp_gauge_(left: Tensor, right: Tensor, composition: Tensor) -> None:
 
 
 class Composite(Autoencoder, kind="composite"):
+    composition: nn.Linear                                   # always set (base declares it Optional for non-CP kinds)
+
     def __init__(self, config) -> None:
         super().__init__(config)
         self.tile_pairs = list(combinations_with_replacement(range(config.tiles), 2))
@@ -79,12 +81,26 @@ class Composite(Autoencoder, kind="composite"):
         tiles = self.config.tiles
         with torch.autocast("cuda", dtype=torch.bfloat16):
             g = (latent @ self.composition.weight).view(*latent.shape[:-1], tiles, -1)
-            L = self.left.weight.view(tiles, -1, self.config.d_model)
-            R = self.right.weight.view(tiles, -1, self.config.d_model)
-            recon_sq = tile_recon_sq(g, L, R, self.tile_pairs)
+            left = self.left.weight.view(tiles, -1, self.config.d_model)
+            right = self.right.weight.view(tiles, -1, self.config.d_model)
+            recon_sq = tile_recon_sq(g, left, right, self.tile_pairs)
         cross = latent.square().sum(-1)
         target = x.square().sum(-1).square()                                # ‖xxᵀ‖² = ‖x‖⁴
         return recon_sq.float(), cross, target
+
+    @torch.no_grad()
+    def canonicalize_(self) -> None:
+        """In-place gauge fix: ``‖L_j‖ = ‖R_j‖ = 1``, ``⟨L_j, R_j⟩ ≥ 0``; the absorbed
+        scale moves into ``C``. Forward, loss, and ``B_k`` are invariant. Run once before
+        rendering / similarity comparisons so displayed signs and magnitudes are canonical."""
+        L, R = self.left.weight, self.right.weight
+        nl = L.norm(dim=1, keepdim=True).clamp_min(1e-30)
+        nr = R.norm(dim=1, keepdim=True).clamp_min(1e-30)
+        sign = (L * R).sum(-1, keepdim=True).sign()
+        sign[sign == 0] = 1                                                 # exactly-orthogonal atom: keep R as-is
+        L.div_(nl)
+        R.div_(nr).mul_(sign)
+        self.composition.weight.mul_((nl * nr * sign).flatten().to(self.composition.weight))
 
 
 class Quadratic(Composite, kind="quadratic"):

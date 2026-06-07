@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Files where numpy is the unavoidable boundary. Add sparingly, with a comment.
 ALLOWED = {
-    "src/bae/analysis/similarity.py",   # scipy.optimize.linear_sum_assignment (Hungarian)
+    "src/bae/analysis/metrics.py",      # scipy.optimize.linear_sum_assignment (Hungarian)
     "src/bae/analysis/clusters.py",     # sklearn KMeans.fit_predict
     "src/bae/cli/atlas.py",             # UMAP precomputed-distance layout
     "tutorials/images.ipynb",           # PCA boundary; cleanup pass pending

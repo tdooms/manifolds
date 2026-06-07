@@ -6,7 +6,7 @@ token it provenance-resolves to; density bounds.
 import torch
 
 from bae import Autoencoder
-from bae.analysis.manifold import sample
+from bae.analysis.atlas import sample
 from bae.utils import Activations, write_shards
 
 META = {"model_name": "fake", "layer": 0, "hook": "mlp",

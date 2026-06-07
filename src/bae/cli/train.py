@@ -46,7 +46,27 @@ def _build_optimizers(cfg: DictConfig, autoencoder: Autoencoder) -> list[torch.o
             autoencoder.left.weight, autoencoder.right.weight, autoencoder.composition.weight,
             lr=cfg.lr, weight_decay=cfg.wd,
         )]
-    raise ValueError(f"unknown optimizer={cfg.optimizer!r}; expected aurora / naturalcp.")
+    if cfg.optimizer == "cpaurora":
+        if not isinstance(autoencoder, Composite) or autoencoder.composition is None:
+            raise ValueError(f"optimizer=cpaurora requires a CP-factorized AE; got kind={autoencoder.config.kind!r}")
+        from tensor_optimizers import CPAurora  # ty: ignore[unresolved-import]
+        # CP-metric on (L, R_W) with the parametrize-masked C Gram; C itself via Aurora
+        # (the proven sparsified-composite recipe: don't polar-step a masked factor).
+        cp = CPAurora(autoencoder.left.weight, autoencoder.right.weight,
+                      c_module=autoencoder.composition, lr=cfg.lr)
+        return [cp, Aurora([autoencoder.composition.weight], lr=cfg.lr, weight_decay=cfg.wd)]
+    if cfg.optimizer == "cpaurora_diag":
+        if not isinstance(autoencoder, Composite) or autoencoder.composition is None:
+            raise ValueError(
+                f"optimizer=cpaurora_diag requires a CP-factorized AE; got kind={autoencoder.config.kind!r}"
+            )
+        from tensor_optimizers import CPAuroraDiagonal  # ty: ignore[unresolved-import]
+        # Aurora + the cheap per-atom diagonal CP curvature on (L, R_W); C via Aurora.
+        # Same lr/wd as plain aurora — a clean drop-in (reduces to aurora if curvature flat).
+        cp = CPAuroraDiagonal(autoencoder.left.weight, autoencoder.right.weight,
+                              c_module=autoencoder.composition, lr=cfg.lr, weight_decay=cfg.wd)
+        return [cp, Aurora([autoencoder.composition.weight], lr=cfg.lr, weight_decay=cfg.wd)]
+    raise ValueError(f"unknown optimizer={cfg.optimizer!r}; expected aurora / naturalcp / cpaurora / cpaurora_diag.")
 
 
 @hydra.main(config_path="conf", config_name="train", version_base=None)

@@ -26,7 +26,6 @@ import polars as pl
 import torch
 
 from bae import ACTIVATIONS, WEIGHTS, Autoencoder, Config
-from bae.analysis.forms import canonicalize
 from bae.figures import HOOK
 from bae.figures.theme import COLORS
 from bae.utils import Activations
@@ -57,7 +56,7 @@ def _prepare(cache_dir: pathlib.Path, model_name: str, d_model: int, layers: tup
     for (kind, kw), layer in product(kinds, layers):
         name = Config(kind=kind, d_model=d_model, tags=("lsweep",), **kw).name
         ae = Autoencoder.from_path(WEIGHTS / bases[layer] / name).cuda().bfloat16()
-        canonicalize(ae)
+        ae.canonicalize_()
         _, m = ae.loss_fn(acts[layer])
         cols[kind].append(float(m["mse"]))
         if kind == "baseline":

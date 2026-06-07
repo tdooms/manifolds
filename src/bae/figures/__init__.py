@@ -16,7 +16,6 @@ import torch
 from torch.backends import opt_einsum
 
 from bae import WEIGHTS, Autoencoder, Config
-from bae.analysis.forms import canonicalize
 
 FIGS = pathlib.Path("artifacts/paper/figures")
 CACHE = FIGS / "cache"
@@ -42,7 +41,7 @@ def load_ae(kind: str, alpha: float, tag: str, dims: dict,
     tags = (tag,) if tag else ()
     name = Config(kind=kind, d_model=D_MODEL, alpha=alpha, tags=tags, **dims).name
     ae = Autoencoder.from_path(WEIGHTS / base / name).cuda().to(dtype)
-    canonicalize(ae)
+    ae.canonicalize_()
     return ae
 
 

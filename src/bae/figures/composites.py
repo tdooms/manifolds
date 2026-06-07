@@ -26,7 +26,7 @@ import torch
 from plotly.subplots import make_subplots
 from safetensors.torch import load_file, save_file
 
-from bae.analysis.spectrum import eigvalsh_per_latent, encoder_support, trace_norm_share
+from bae.analysis.metrics import eigvalsh_per_latent, encoder_support, trace_norm_share
 from bae.figures import D_MODEL, load_ae
 from bae.figures.theme import COLORS, INK, fill
 

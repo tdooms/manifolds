@@ -21,8 +21,7 @@ from safetensors.torch import load_file, save_file
 from tqdm import tqdm
 
 from bae import Autoencoder
-from bae.analysis.forms import canonicalize
-from bae.analysis.similarity import cross_gram, frobenius, hungarian, off_diagonal_mean
+from bae.analysis.metrics import cross_gram, frobenius, hungarian, off_diagonal_mean
 from bae.figures import ALPHAS, D_MODEL, load_ae
 from bae.figures.theme import BG, COLORS
 
@@ -64,7 +63,7 @@ def prepare(cache_dir: pathlib.Path) -> None:
         aes = [load_ae(kind, h, tag, dims) for h in ALPHAS]
         proto = aes[0]
         uninit = type(proto)(proto.config).to(next(proto.parameters()))
-        canonicalize(uninit)                                               # match the trained AEs' gauge
+        uninit.canonicalize_()                                             # match the trained AEs' gauge
         pairwise([uninit, *aes], kind, cache_dir)
         del aes, uninit, proto                                              # release VRAM before next bundle
     pairwise([load_ae(k, CROSS_ALPHA, t, d) for k, t, d in SWEEPS], "cross", cache_dir)

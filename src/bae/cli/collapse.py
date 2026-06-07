@@ -24,7 +24,6 @@ from torch import Tensor
 
 import bae.figures.theme  # noqa: F401 — import registers the paper plotly template
 from bae import MANIFOLDS, WEIGHTS, Autoencoder
-from bae.analysis.forms import canonicalize
 from bae.analysis.metrics import row_leverage
 from bae.figures.theme import COLORS, INK
 
@@ -50,7 +49,7 @@ def main() -> None:
     name = "/".join(rest)
 
     ae = Autoencoder.from_path(weights).float()
-    canonicalize(ae)
+    ae.canonicalize_()
     L = ae.left.weight.detach()
     R = ae.right.weight.detach()
     C = ae.composition.weight.detach()

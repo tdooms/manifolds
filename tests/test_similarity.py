@@ -1,7 +1,7 @@
-"""Pure-math invariants for ``bae.analysis.similarity``."""
+"""Pure-math invariants for the similarity helpers in ``bae.analysis.metrics``."""
 import torch
 
-from bae.analysis.similarity import off_diagonal_mean
+from bae.analysis.metrics import off_diagonal_mean
 
 
 def test_off_diagonal_mean_identity_is_zero():

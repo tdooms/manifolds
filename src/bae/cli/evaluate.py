@@ -434,9 +434,7 @@ def main() -> None:
     ap.add_argument("--hash-weights", action="store_true",
                     help="hash model.safetensors for checkpoint identity instead of size+mtime only")
     ap.add_argument("--db", type=pathlib.Path, default=DEFAULT_DB,
-                    help=f"comparison parquet path (default {DEFAULT_DB})")
-    ap.add_argument("--no-db", action="store_true",
-                    help="do not update the global comparison DB")
+                    help=f"comparison parquet (default {DEFAULT_DB}); point at a scratch path to skip canonical DB")
     ap.add_argument("--pairwise", action="store_true",
                     help="also print pairwise bilinear-form similarity for the selected checkpoints")
     args = ap.parse_args()
@@ -506,8 +504,7 @@ def main() -> None:
             torch.cuda.empty_cache()
 
     _print_headline(records)
-    if not args.no_db:
-        _upsert_db(records, args.db)
+    _upsert_db(records, args.db)
     if args.pairwise:
         _print_pairwise(weights, device=device)
 
