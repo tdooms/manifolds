@@ -21,7 +21,6 @@ from omegaconf import DictConfig, OmegaConf
 from torch.backends import opt_einsum
 
 from bae import WEIGHTS, Activations, Aurora, Autoencoder, Composite, Sparsifier
-from bae.train import run as train_loop
 
 _HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")
 
@@ -115,7 +114,7 @@ def main(cfg: DictConfig) -> None:
             config=OmegaConf.to_container(cfg, resolve=True),
         )
 
-    train_loop(autoencoder, cache, optimizers, sparsifier, cfg.steps, wandb_run=run)
+    autoencoder.fit(cache, optimizers, sparsifier, cfg.steps, wandb_run=run)
 
     saved = autoencoder.save(save_dir)
     source = {"model_name": cfg.model_name, "layer": cfg.layer, "hook": cfg.hook}

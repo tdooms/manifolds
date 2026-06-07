@@ -8,20 +8,28 @@ Each child implements:
 
 Bilinear kinds (Primitive, Composite) additionally expose ``self.left`` /
 ``self.right`` and an optional ``self.composition``; cross-AE Frobenius inner
-products of their bilinear forms are computed by :func:`bae.analysis.similarity.cross_gram`
+products of their bilinear forms are computed by :func:`bae.analysis.metrics.cross_gram`
 — not a member method.
 
 Save-folder name comes from ``Config.name``. Provenance (model_name, layer, hook)
 lives in a sibling ``source.json``, not in ``Config``.
 """
+from __future__ import annotations
+
 import json
 import pathlib
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
+import torch
 from jaxtyping import Float
 from safetensors.torch import load_file, save_model
 from torch import Tensor, nn
+from tqdm import tqdm
+
+if TYPE_CHECKING:
+    from bae.data import Activations
+    from bae.train import Sparsifier
 
 
 def density(x: Float[Tensor, "... n"], dim: int = -1) -> Tensor:
@@ -31,7 +39,7 @@ def density(x: Float[Tensor, "... n"], dim: int = -1) -> Tensor:
 
     Not decorated with ``@beartype``: this is called from ``loss_fn`` which is
     compiled by ``torch.compile`` at the training-step level (see
-    ``bae.cli.train.main``), and Dynamo can't trace through beartype's
+    :meth:`Autoencoder.fit`), and Dynamo can't trace through beartype's
     decorator. The jaxtyping annotation is documentation, not runtime-enforced.
     """
     n = x.size(dim)
@@ -118,12 +126,45 @@ class Autoencoder(nn.Module):
         reg = self.config.alpha * d.pow(2).mean()
         return mse + reg, {"mse": mse, "density": d.mean()}
 
+    def fit(self, cache: Activations, optimizers: list[torch.optim.Optimizer],
+            sparsifier: Sparsifier, steps: int, wandb_run=None) -> int:
+        """Fit for ``steps`` optimisation steps; return the number actually taken.
+
+        Compiles zero-grad + forward + backward once; ``opt.step()`` stays outside the
+        compiled region because Aurora's ``@torch.no_grad`` polar would graph-break in Dynamo."""
+        @torch.compile
+        def step(acts: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
+            for opt in optimizers:
+                opt.zero_grad(set_to_none=True)
+            loss, metrics = self.loss_fn(acts)
+            loss.backward()
+            return loss, metrics
+
+        taken = 0
+        for i, (acts, *_) in tqdm(zip(range(steps), cache, strict=False), total=steps):
+            sparsifier.step(optimizers)
+            loss, metrics = step(acts.cuda())
+            for opt in optimizers:
+                opt.step()
+            sparsifier.project(optimizers)
+            if wandb_run is not None:
+                wandb_run.log(
+                    {"train/loss": loss.detach(), "train/support": sparsifier.support,
+                     **{f"train/{k}": v.detach() for k, v in metrics.items()}},
+                    step=i,
+                )
+            taken += 1
+        if taken == 0:
+            raise RuntimeError("training produced no batches")
+        sparsifier.freeze()
+        return taken
+
     @staticmethod
     def from_config(kind: str, **kw):
         return Autoencoder._subclasses[kind](Config(kind=kind, **kw))
 
     @staticmethod
-    def from_path(folder: pathlib.Path | str) -> "Autoencoder":
+    def from_path(folder: pathlib.Path | str) -> Autoencoder:
         """Load from a folder containing ``config.json`` + ``model.safetensors``."""
         folder = pathlib.Path(folder)
         ae = Autoencoder.from_config(**json.loads((folder / "config.json").read_text()))
