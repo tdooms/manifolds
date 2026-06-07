@@ -14,26 +14,6 @@ import torch
 from bae import figures
 
 
-def _list() -> None:
-    print("\n".join(figures.FIGURES))
-
-
-def _run(name: str, phase: str) -> None:
-    prepare, plot = figures.FIGURES[name]
-    cache_dir = figures.CACHE / name
-    if phase in ("prepare", "all"):
-        prepare(cache_dir)
-        print(f"prepared {cache_dir}")
-    if phase in ("plot", "all"):
-        fig = plot(cache_dir)
-        for ext in figures.FORMATS:
-            out_dir = figures.FIGS / ext
-            out_dir.mkdir(parents=True, exist_ok=True)
-            path = out_dir / f"{name}.{ext}"
-            fig.write_image(path, scale=1)                                  # logical pixels — paper uses PDF
-            print(f"wrote {path}")
-
-
 def main() -> None:
     torch.set_grad_enabled(False)
     p = argparse.ArgumentParser(prog="figure", description=__doc__,
@@ -44,11 +24,23 @@ def main() -> None:
     args = p.parse_args()
 
     if args.phase == "list":
-        _list()
+        print("\n".join(figures.FIGURES))
         return
     assert args.names, f"phase={args.phase!r} requires at least one figure name"
     for name in args.names:
-        _run(name, args.phase)
+        prepare, plot = figures.FIGURES[name]
+        cache_dir = figures.CACHE / name
+        if args.phase in ("prepare", "all"):
+            prepare(cache_dir)
+            print(f"prepared {cache_dir}")
+        if args.phase in ("plot", "all"):
+            fig = plot(cache_dir)
+            for ext in figures.FORMATS:
+                out_dir = figures.FIGS / ext
+                out_dir.mkdir(parents=True, exist_ok=True)
+                path = out_dir / f"{name}.{ext}"
+                fig.write_image(path, scale=1)                              # logical pixels — paper uses PDF
+                print(f"wrote {path}")
 
 
 if __name__ == "__main__":

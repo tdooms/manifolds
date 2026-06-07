@@ -1,0 +1,33 @@
+{
+  "run": {
+    "cache": "/home/thomas/bae/data/activations/qwen3.5-0.8b-l18-mlp",
+    "d_hidden": 1024,
+    "d_latent": 512,
+    "batch_size": 8,
+    "steps": 64,
+    "eval_batches": 8,
+    "lr": 0.03,
+    "wd": 0.001,
+    "seed": 0,
+    "support": 0.001,
+    "warmup": 0.5,
+    "finetune": 0.2,
+    "row_floor": 3,
+    "schedule": "smooth_log",
+    "smooth_log_gamma": 1.4142135623730951,
+    "project": "bae",
+    "group": "linear-decoder-sanity",
+    "tags": [
+      "linear-decoder",
+      "sanity"
+    ],
+    "wandb_mode": "offline"
+  },
+  "alphas": [
+    0.3,
+    1.0,
+    3.0,
+    10.0
+  ],
+  "git": "9efb856760bec10d08b3fc7ae0d0f794ebd8e520"
+}

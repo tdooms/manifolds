@@ -14,10 +14,9 @@ plot time via the closed form (paper §D)::
 The baseline bar is stacked: lower segment is raw ``s``, lighter upper segment is the
 ``S - s`` correction.
 
-Per-base config tuples below; ``prepare(cache_dir)`` and ``plot(cache_dir)`` walk
-the active one. The active config is picked by `figures.layers.BASE` — set to
-"qwen", "gemma", or "llama" in code (`prepare`/`plot` know which cache to look at
-because every figure already has its own cache_dir).
+Three (prepare, plot) pairs are exposed (qwen / gemma / llama) and registered
+separately in :data:`bae.figures.FIGURES` as ``layers`` / ``layers_gemma`` /
+``layers_llama``.
 """
 import pathlib
 from itertools import product
@@ -42,16 +41,6 @@ BASES = {
     "gemma": ("google/gemma-3-1b-pt", 1152, (0, 6, 12, 18, 24), 16, 8),
     "llama": ("meta-llama/Llama-3.2-1B", 2048, (0, 4, 8, 12, 15), 8, 4),
 }
-
-
-def _kinds(d_model: int, x_hidden: int, x_latent: int):
-    """Per-base KINDS table. ``x_hidden`` / ``x_latent`` are expansion factors over d_model."""
-    return (
-        ("composite", {"d_hidden": d_model * x_hidden, "d_latent": d_model * x_latent, "alpha": 0.3}),
-        ("atomic",    {"d_latent": d_model * x_hidden, "alpha": 0.3}),
-        ("quadratic", {"d_hidden": d_model * x_hidden, "d_latent": d_model * x_latent, "alpha": 0.3}),
-        ("baseline",      {"d_latent": d_model * x_latent, "k": 32, "alpha": 0}),
-    )
 
 
 @torch.no_grad()
@@ -100,7 +89,12 @@ def _plot(cache_dir: pathlib.Path) -> go.Figure:
 def _make(name: str):
     """Generate (prepare, plot) bound to one base. Each figure module needs both."""
     model_name, d_model, layers, x_hidden, x_latent = BASES[name]
-    kinds = _kinds(d_model, x_hidden, x_latent)
+    kinds = (
+        ("composite", {"d_hidden": d_model * x_hidden, "d_latent": d_model * x_latent, "alpha": 0.3}),
+        ("atomic", {"d_latent": d_model * x_hidden, "alpha": 0.3}),
+        ("quadratic", {"d_hidden": d_model * x_hidden, "d_latent": d_model * x_latent, "alpha": 0.3}),
+        ("baseline", {"d_latent": d_model * x_latent, "k": 32, "alpha": 0}),
+    )
     return (lambda d: _prepare(d, model_name, d_model, layers, kinds), _plot)
 
 

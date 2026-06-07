@@ -41,7 +41,7 @@ def _build_optimizers(cfg: DictConfig, autoencoder: Autoencoder) -> list[torch.o
     if cfg.optimizer == "naturalcp":
         if not isinstance(autoencoder, Composite) or autoencoder.composition is None:
             raise ValueError(f"optimizer=naturalcp requires a CP-factorized AE; got kind={autoencoder.config.kind!r}")
-        from tensor_optimizers import NaturalCP
+        from tensor_optimizers import NaturalCP  # ty: ignore[unresolved-import]
         return [NaturalCP(
             autoencoder.left.weight, autoencoder.right.weight, autoencoder.composition.weight,
             lr=cfg.lr, weight_decay=cfg.wd,
@@ -51,6 +51,8 @@ def _build_optimizers(cfg: DictConfig, autoencoder: Autoencoder) -> list[torch.o
 
 @hydra.main(config_path="conf", config_name="train", version_base=None)
 def main(cfg: DictConfig) -> None:
+    if cfg.push_to_hub and not _HF_REPO_FMT:
+        raise RuntimeError("set BAE_HF_REPO_FMT='<org>/{base}-...' before push_to_hub=true")
     opt_einsum.strategy = "auto-hq"
     torch.manual_seed(cfg.seed)
     torch.set_float32_matmul_precision("high")
@@ -76,9 +78,8 @@ def main(cfg: DictConfig) -> None:
         d_model=d_model,
         **OmegaConf.to_container(cfg.autoencoder, resolve=True),
     ).cuda().type(dtype)
-    init_metrics = {}
     if cfg.cp_gauge_init and isinstance(autoencoder, Composite) and autoencoder.composition is not None:
-        init_metrics = balance_cp_gauge_(
+        balance_cp_gauge_(
             autoencoder.left.weight.data,
             autoencoder.right.weight.data,
             autoencoder.composition.weight.data,
@@ -92,7 +93,7 @@ def main(cfg: DictConfig) -> None:
         )
 
     optimizers = _build_optimizers(cfg, autoencoder)
-    sparsifier = Sparsifier.from_config(cfg.sparsifier, autoencoder, total_steps=cfg.steps)
+    sparsifier = Sparsifier(autoencoder.sparsify, total_steps=cfg.steps, **cfg.sparsifier)
 
     run = None
     if cfg.project:
@@ -102,8 +103,6 @@ def main(cfg: DictConfig) -> None:
             dir="data/logs",
             config=OmegaConf.to_container(cfg, resolve=True),
         )
-        for key, value in init_metrics.items():
-            run.summary[f"init/{key}"] = value
 
     # Compile the train step once; model + optimizers captured in the closure.
     # Decorators on model methods would re-guard against `self`-mutation each step
@@ -146,7 +145,8 @@ def main(cfg: DictConfig) -> None:
     (saved / "source.json").write_text(json.dumps(source, indent=2))
 
     if cfg.push_to_hub:
-        autoencoder.push(saved, repo=_HF_REPO_FMT.format(base=save_base))
+        from huggingface_hub import HfApi  # lazy: only loaded on push
+        HfApi().upload_folder(folder_path=saved, repo_id=_HF_REPO_FMT.format(base=save_base))
     if cfg.promote:
         dst = WEIGHTS / save_base / "production" / autoencoder.name
         if dst.exists():

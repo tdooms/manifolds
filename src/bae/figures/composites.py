@@ -28,7 +28,7 @@ from safetensors.torch import load_file, save_file
 
 from bae.analysis.spectrum import eigvalsh_per_latent, encoder_support, trace_norm_share
 from bae.figures import D_MODEL, load_ae
-from bae.figures.theme import COLORS, INK
+from bae.figures.theme import COLORS, INK, fill
 
 # (kind, tag, load-dims). Production composite is the un-tagged save; quadratic at α=0.3
 # is under the hsweep tag (no separate "production" save was kept).
@@ -91,8 +91,7 @@ def plot(cache_dir: pathlib.Path) -> go.Figure:
     for kind, *_ in AES:
         er = metrics[kind]["er"][alive[kind], :r_max]
         p25, p50, p75 = er.quantile(qs, dim=0)
-        r, g, b = (int(COLORS[kind].lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
-        fillcolor = f"rgba({r},{g},{b},0.18)"
+        fillcolor = fill(kind, 0.18)
         fig.add_scatter(x=rs, y=p75, mode="lines", line={"width": 0},
                         showlegend=False, row=1, col=3)
         fig.add_scatter(x=rs, y=p25, mode="lines", line={"width": 0},

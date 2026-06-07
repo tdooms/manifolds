@@ -34,7 +34,7 @@ def cluster_stats(samples: DataFrame, cluster_id: Tensor, *, top_n: int) -> Data
     return (samples.lazy()
             .with_row_index("idx")
             .with_columns(
-                pl.Series("cluster", cluster_id.cpu(), dtype=pl.Int32),
+                pl.Series("cluster", cluster_id, dtype=pl.Int32),
                 abs_h=pl.col.h.abs(),
             )
             .group_by("cluster", maintain_order=True)

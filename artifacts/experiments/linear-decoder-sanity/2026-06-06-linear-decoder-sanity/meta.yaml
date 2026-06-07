@@ -1,0 +1,44 @@
+status: succeeded
+date: 2026-06-06
+git: 9efb856760bec10d08b3fc7ae0d0f794ebd8e520
+branch: autoresearch
+git_dirty: true
+citable: false
+reason_not_citable: scratch runner with dirty worktree and short diagnostic budget
+command: uv run python workspace/transient/linear_decoder_ablation.py
+script: workspace/transient/linear_decoder_ablation.py
+cache: data/activations/qwen3.5-0.8b-l18-mlp
+artifacts:
+  metrics: artifacts/experiments/linear-decoder-sanity/2026-06-06-linear-decoder-sanity/metrics.feather
+  figure: artifacts/experiments/linear-decoder-sanity/2026-06-06-linear-decoder-sanity/vector_nmse.html
+wandb:
+  mode: offline
+  project: bae
+  group: linear-decoder-sanity
+  runs:
+    alpha_0_3: data/logs/wandb/offline-run-20260606_210631-b20rh77k
+    alpha_1_0: data/logs/wandb/offline-run-20260606_210633-412j2fas
+    alpha_3_0: data/logs/wandb/offline-run-20260606_210635-pt0uonc5
+    alpha_10_0: data/logs/wandb/offline-run-20260606_210636-1bk5x39n
+    summary: data/logs/wandb/offline-run-20260606_210637-k4bd0r56
+config:
+  d_hidden: 1024
+  d_latent: 512
+  batch_size: 8
+  steps: 64
+  eval_batches: 8
+  lr: 0.03
+  wd: 0.001
+  seed: 0
+  support: 0.001
+  warmup: 0.5
+  finetune: 0.2
+  row_floor: 3
+  schedule: smooth_log
+  smooth_log_gamma: 1.4142135623730951
+  wandb_mode: offline
+  alphas:
+    - 0.3
+    - 1.0
+    - 3.0
+    - 10.0

@@ -1,6 +1,7 @@
 """Plotly theme + figure-shared colour constants. Importing this module
 registers the ``paper`` template and sets it as the default — every figure
 built afterwards inherits font, gridlines, background, and margins."""
+import plotly.colors as pc
 import plotly.graph_objects as go
 import plotly.io as pio
 
@@ -9,9 +10,15 @@ import plotly.io as pio
 COLORS = {
     "quadratic": "#C2514E",
     "composite": "#7B5C8E",
-    "atomic":    "#5C7AA8",
-    "baseline":  "#7A7A7A",
+    "atomic": "#5C7AA8",
+    "baseline": "#7A7A7A",
 }
+
+
+def fill(kind: str, opacity: float) -> str:
+    """``rgba(r,g,b,opacity)`` for a kind's COLORS entry. Used for fill bands etc."""
+    r, g, b = pc.hex_to_rgb(COLORS[kind])
+    return f"rgba({r},{g},{b},{opacity})"
 
 # INK: body text + axis chrome (vary via opacity). BG: plot background + heatmap light end.
 INK = "#282828"

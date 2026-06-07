@@ -19,7 +19,7 @@ from torch.backends import opt_einsum
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from bae import ACTIVATIONS
-from bae.utils import Hooked, write_shards
+from bae.utils import write_shards
 
 
 @hydra.main(config_path="conf", config_name="extract", version_base=None)
@@ -35,7 +35,9 @@ def main(cfg: DictConfig) -> None:
     model = torch.compile(AutoModelForCausalLM.from_pretrained(
         cfg.model_name, dtype="auto", device_map="auto").eval())
     block = model.model.layers[cfg.layer]                                       # Llama/Qwen/Gemma block path
-    hooked = Hooked(model, block.mlp if cfg.hook == "mlp" else block)
+    target = block.mlp if cfg.hook == "mlp" else block
+    captured: dict[str, torch.Tensor] = {}
+    target.register_forward_hook(lambda _m, inputs, _o: captured.update(acts=inputs[0]))
 
     ds = (load_dataset(cfg.data.name, name=cfg.data.subset, split="train", streaming=True)
           .shuffle(seed=cfg.seed, buffer_size=10_000)
@@ -47,16 +49,16 @@ def main(cfg: DictConfig) -> None:
     def stream():
         seq_offset = 0
         for batch in ds.iter(batch_size=cfg.data.batch_size):
-            ids = batch["input_ids"].to(hooked.device)
-            attn = batch["attention_mask"].to(hooked.device)
-            acts = hooked(input_ids=ids, attention_mask=attn)
+            ids = batch["input_ids"].to(model.device)
+            attn = batch["attention_mask"].to(model.device)
+            model(input_ids=ids, attention_mask=attn)
             mask = attn.bool()
             mask[:, 0] = False                                                  # drop BOS
             b, t = ids.shape
-            seq_idx = (torch.arange(b, device=hooked.device) + seq_offset)[:, None].expand(b, t)
-            pos = torch.arange(t, device=hooked.device)[None, :].expand(b, t)
+            seq_idx = (torch.arange(b, device=model.device) + seq_offset)[:, None].expand(b, t)
+            pos = torch.arange(t, device=model.device)[None, :].expand(b, t)
             seq_offset += b
-            yield acts[mask], seq_idx[mask], pos[mask], ids                     # 4th elt → sequences.safetensors
+            yield captured["acts"][mask], seq_idx[mask], pos[mask], ids         # 4th elt → sequences.safetensors
 
     meta = {"model_name": cfg.model_name, "layer": cfg.layer, "hook": cfg.hook,
             "dataset_name": cfg.data.name, "dataset_subset": cfg.data.subset,

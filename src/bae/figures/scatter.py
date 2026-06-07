@@ -19,10 +19,8 @@ def manifold_scatter(xyz, h_abs, labels: list[str | int], *, origin=None, title=
     reservoir in :func:`analysis.manifold.sample` but in-memory. ``xyz`` /
     ``h_abs`` are torch tensors; ``labels`` is a Python list of class
     names/ids, one per row of ``xyz``."""
-    xyz, h_abs = xyz.cpu(), h_abs.cpu()
-
     if n_samples is not None and xyz.shape[0] > n_samples:
-        sel = torch.multinomial(h_abs.clamp_min(1e-6), n_samples, replacement=False)
+        sel = torch.multinomial(h_abs.float().clamp_min(1e-6), n_samples, replacement=False)
         xyz, h_abs = xyz[sel], h_abs[sel]
         labels = [labels[i] for i in sel.tolist()]
 

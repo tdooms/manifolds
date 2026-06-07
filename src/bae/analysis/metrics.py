@@ -23,7 +23,6 @@ from torch import Tensor
 from bae import Autoencoder
 from bae.analysis import EPSILON, ZERO_THRESHOLD
 from bae.analysis.similarity import cross_gram, frobenius, hungarian
-from bae.baseline import Baseline
 from bae.composite import Composite
 from bae.primitive import Primitive
 
@@ -103,37 +102,23 @@ def _is_bilinear(ae: Autoencoder) -> bool:
 
 
 def _matrix_weights(ae: Autoencoder) -> tuple[tuple[str, Tensor], ...]:
-    """Named matrices worth summarising on the weight side.
-
-    Bilinear AEs expose ``left`` / ``right`` and sometimes ``composition``. The
-    linear baseline instead exposes ``encoder`` / ``decoder``. Keeping this
-    small adapter here lets the evaluator compare all saved checkpoints without
-    treating missing CP-specific fields as fatal.
-    """
+    """Named 2-D matrices worth summarising on the weight side."""
     if _is_bilinear(ae):
         mats: list[tuple[str, Tensor]] = [("left", ae.left.weight), ("right", ae.right.weight)]
         if ae.composition is not None:
             mats.insert(0, ("composition", ae.composition.weight))
         return tuple(mats)
-    if isinstance(ae, Baseline):
-        return (("encoder", ae.encoder.weight), ("decoder", ae.decoder.weight))
-    return tuple((name, p) for name, p in ae.named_parameters() if p.dim() == 2)
+    return (("encoder", ae.encoder.weight), ("decoder", ae.decoder.weight))
 
 
 @torch.no_grad()
-def _latent_gram(ae: Autoencoder) -> Tensor | None:
-    """Gram of represented latent atoms, for redundancy metrics.
-
-    For bilinear models this is the symmetric product-space Gram. For the linear
-    baseline it is the decoder-column Gram. Unknown architectures opt out.
-    """
+def _latent_gram(ae: Autoencoder) -> Tensor:
+    """Gram of represented latent atoms — symmetric product-space Gram for bilinear
+    AEs, decoder-column Gram for the linear baseline."""
     if _is_bilinear(ae):
         return cross_gram(ae, ae)
-    if isinstance(ae, Baseline):
-        W = ae.decoder.weight.float()
-        return W.T @ W
-    return None
-
+    W = ae.decoder.weight.float()
+    return W.T @ W
 
 
 # ── activation-side streaming accumulator ────────────────────────────────────
@@ -234,15 +219,14 @@ def weight_summary(ae: Autoencoder) -> dict[str, float]:
     # "uniqueness". Both views of the same Gram — compute it once. ``triu`` allocates its
     # own storage so we can zero ``cos_abs`` in-place for the per-row max.
     G = _latent_gram(ae)
-    if G is not None:
-        norm = G.diagonal().clamp_min(EPSILON).sqrt()
-        cos_abs = (G / (norm[:, None] * norm[None, :])).abs()
-        triu = cos_abs.triu(diagonal=1)
-        for t in SIMILARITY_THRESHOLDS:
-            out[f"weight/equal_pairs/>={t}"] = int((triu >= t).sum().item())
-        cmax = cos_abs.fill_diagonal_(0).max(dim=-1).values
-        out["weight/pair_cos_max/mean"] = cmax.mean().item()
-        out["weight/pair_cos_max/median"] = cmax.median().item()
+    norm = G.diagonal().clamp_min(EPSILON).sqrt()
+    cos_abs = (G / (norm[:, None] * norm[None, :])).abs()
+    triu = cos_abs.triu(diagonal=1)
+    for t in SIMILARITY_THRESHOLDS:
+        out[f"weight/equal_pairs/>={t}"] = int((triu >= t).sum().item())
+    cmax = cos_abs.fill_diagonal_(0).max(dim=-1).values
+    out["weight/pair_cos_max/mean"] = cmax.mean().item()
+    out["weight/pair_cos_max/median"] = cmax.median().item()
 
     if _is_bilinear(ae) and ae.composition is not None:
         for k, v in khatri_rao_conditioning(ae).items():

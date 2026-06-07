@@ -62,13 +62,6 @@ ignore = [
 "**/__init__.py"            = ["F401", "F403"]
 "tests/*"                   = ["E741"]
 
-[tool.pyright]
-# torch re-exports its public surface through `__all__`-less modules; pyright flags every
-# `torch.einsum` / `torch.cat` / `torch.tensor` as a private import. Suppress that one
-# category — keep the rest of the type checker on so real bugs (returnType, optional
-# member access on Linear | None, etc.) still surface.
-reportPrivateImportUsage = "none"
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

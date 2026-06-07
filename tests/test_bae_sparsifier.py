@@ -9,44 +9,23 @@ from torch import nn
 from bae.utils.sparsifier import Sparsifier
 
 
-def test_smooth_log_gamma_schedule():
+def test_smooth_log_schedule_endpoints_and_midpoint():
     gamma = math.sqrt(2.0)
-    sp = Sparsifier(
-        [], support=0.001, total_steps=1024, warmup=0.5,
-        schedule="smooth_log", smooth_log_gamma=gamma,
-    )
+    sp = Sparsifier([], support=0.001, total_steps=1024, warmup=0.5, gamma=gamma)
 
     assert sp._keep_frac(0.0) == pytest.approx(1.0)
     assert sp._keep_frac(1.0) == pytest.approx(0.001)
     assert sp._keep_frac(0.5) == pytest.approx(math.exp((0.5 ** gamma) * math.log(0.001)))
-    assert sp._keep_frac(0.5) > math.exp(0.5 * math.log(0.001))
-    assert sp._keep_frac(0.5) < 0.001 + (1 - 0.001) * (1 - 0.5) ** 2
 
 
-def test_smooth_log_gamma_one_matches_log():
-    log_sp = Sparsifier([], support=0.001, total_steps=1024, schedule="log")
-    smooth_sp = Sparsifier([], support=0.001, total_steps=1024, schedule="smooth_log", smooth_log_gamma=1.0)
-
-    assert smooth_sp._keep_frac(0.37) == pytest.approx(log_sp._keep_frac(0.37))
+def test_gamma_one_matches_pure_log():
+    sp_log = Sparsifier([], support=0.001, total_steps=1024, gamma=1.0)
+    assert sp_log._keep_frac(0.37) == pytest.approx(math.exp(0.37 * math.log(0.001)))
 
 
-def test_quadratic_log_tail_reserves_final_decade():
-    sp = Sparsifier(
-        [], support=0.001, total_steps=1024, warmup=0.5,
-        schedule="quadratic_log_tail", tail_support=0.01, tail_fraction=0.25,
-    )
-
-    assert sp._keep_frac(0.0) == pytest.approx(1.0)
-    assert sp._keep_frac(0.75) == pytest.approx(0.01)
-    assert sp._keep_frac(1.0) == pytest.approx(0.001)
-    assert sp._keep_frac(0.875) == pytest.approx((0.01 * 0.001) ** 0.5)
-
-
-def test_unknown_sparsifier_schedule_errors():
-    sp = Sparsifier([], support=0.001, total_steps=10, schedule="mystery")
-
-    with pytest.raises(ValueError, match="unknown sparsifier schedule"):
-        sp._keep_frac(0.5)
+def test_support_one_short_circuits():
+    sp = Sparsifier([], support=1.0, total_steps=1024)
+    assert sp._keep_frac(0.5) == 1.0
 
 
 def test_sparsifier_ignores_masked_phantom_mass():

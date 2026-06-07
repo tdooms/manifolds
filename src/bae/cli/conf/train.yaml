@@ -25,8 +25,8 @@ data:
   name: HuggingFaceFW/fineweb-edu
   subset: sample-10BT
   sequence_length: 256
-  batch_size: 32           # tokens-per-LLM-batch; halved from 64 for ~2× sweep throughput. Independent
-                           # of the cache's own batch_size — that one is metadata, not validated.
+  batch_size: 32           # sequences per batch; independent of the cache's own batch_size (which is
+                           # extract-time metadata, not validated against this one).
 
 steps: 1024
 lr: 0.03                   # Aurora learning rate
@@ -44,10 +44,7 @@ sparsifier:
   warmup: 0.5              # anneal mask over the first <warmup> fraction of training
   finetune: 0.2            # freeze mask in the last <finetune> fraction of training
   row_floor: 3             # per-row floor against dead neurons (OpenAI-style)
-  schedule: smooth_log     # alternatives: quadratic, log, quadratic_log_tail
-  smooth_log_gamma: 1.4142135623730951  # sqrt(2): between pure log and quadratic
-  tail_support: 0.01       # start the log-tail once the kept fraction reaches this level
-  tail_fraction: 0.25      # fraction of warmup spent in the tail; 0.25 = 128/512 steps at default
+  gamma: 1.4142135623730951  # smooth-log exponent (√2 — between pure log γ=1 and quadratic γ=2)
 
 project: bae               # wandb project; override or set to null to disable logging
 push_to_hub: false

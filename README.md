@@ -129,6 +129,22 @@ artifacts/
   manifolds/         atlas data — gitignored
 ```
 
+## Development
+
+Four tools, no wrapper script. Static checkers run ephemerally via `uvx`; test
+tools run via `uv run` because they import `bae` (and torch):
+
+```bash
+uvx ruff check src tests        # lint — ruleset in pyproject [tool.ruff.lint]
+uvx ty check src tests          # types — torch-stub noise silenced in [tool.ty.rules]
+uv run pytest                   # tests + per-CLI import/--help smokes (test_cli_imports.py)
+uv run --with coverage coverage run --source=src/bae -m pytest && uv run --with coverage coverage report
+```
+
+Coverage is on-demand (no dep, no config). Static dead-code/usage is undecidable
+here (registry + ABC dispatch + CLI entry points), so coverage over `pytest` is
+the ground truth — only as good as what the smokes exercise.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

@@ -115,17 +115,17 @@ def sample(ae, cache, ids: Tensor, *,
     ids_int32 = ids.cpu().to(torch.int32)
     samples = pl.DataFrame({
         "latent_id": ids_int32.repeat(n_samples),
-        "x":         points[..., 0].flatten().cpu(),
-        "y":         points[..., 1].flatten().cpu(),
-        "z":         points[..., 2].flatten().cpu(),
-        "h":         bilinear.flatten().cpu(),
-        "seq_idx":   seq_idx.flatten().cpu(),
-        "pos":       pos.flatten().cpu(),
+        "x": points[..., 0].flatten().cpu(),
+        "y": points[..., 1].flatten().cpu(),
+        "z": points[..., 2].flatten().cpu(),
+        "h": bilinear.flatten().cpu(),
+        "seq_idx": seq_idx.flatten().cpu(),
+        "pos": pos.flatten().cpu(),
     })
     latents = pl.DataFrame({
         "latent_id": ids_int32,
-        "eigvals":   eigvals.cpu(),
-        "density":   density.cpu(),
+        "eigvals": eigvals.cpu(),
+        "density": density.cpu(),
     })
     return samples, latents
 
@@ -206,10 +206,10 @@ def pack(samples: DataFrame, sequences: Tensor, *, hover_context: int = 4) -> Da
 
     return pl.DataFrame({
         "latent_id": samples["latent_id"],
-        "x":         xyz_q[..., 0].flatten().cpu(),
-        "y":         xyz_q[..., 1].flatten().cpu(),
-        "z":         xyz_q[..., 2].flatten().cpu(),
-        "h":         h_q.flatten().cpu(),
+        "x": xyz_q[..., 0].flatten().cpu(),
+        "y": xyz_q[..., 1].flatten().cpu(),
+        "z": xyz_q[..., 2].flatten().cpu(),
+        "h": h_q.flatten().cpu(),
     }).with_columns(
         pl.Series("context", ctx_ids.flatten(0, 1).cpu(), dtype=pl.Array(pl.UInt32, stride)),
     )
@@ -229,11 +229,11 @@ def write_per_latent(directory: pathlib.Path, latents: DataFrame, packed: DataFr
     for row in latents.iter_rows(named=True):
         k = row["latent_id"]
         (directory / f"latent_{k:05d}.json").write_text(json.dumps({
-            "latent_id":  k,
-            "eigvals":    row["eigvals"],
-            "h_scale":    row["h_scale"],
-            "histogram":  {"counts": row["hist_counts"], "edges": row["hist_edges"]},
-            "origin":     row["origin"],
+            "latent_id": k,
+            "eigvals": row["eigvals"],
+            "h_scale": row["h_scale"],
+            "histogram": {"counts": row["hist_counts"], "edges": row["hist_edges"]},
+            "origin": row["origin"],
             "neighbours": list(zip(row["neighbour_ids"], row["neighbour_sim"], strict=True)),
         }, indent=2))
     return set(packed["context"].explode().unique().to_list())

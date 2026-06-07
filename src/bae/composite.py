@@ -23,63 +23,17 @@ from bae.primitive import tile_recon_sq
 
 
 @torch.no_grad()
-def unit_norm_tight_frame_(W: Tensor, eps: float = 1e-8) -> None:
-    """In-place UNTF init for a tall (R ≥ d) factor. After:
-
-        Wᵀ W ≈ (R/d) · I_d        (column-Gram, approximate)
-        ‖W_a‖ = 1                  (every row unit-norm, exact)
-
-    Closed-form, no data, ~ms-scale cost. The CP atoms `l_a r_aᵀ` start at
-    Frobenius norm 1, so the represented dictionary is at the natural scale
-    immediately; the optimizer doesn't spend early steps growing atoms. The
-    Wᵀ W ≈ (R/d)·I is approximate because the final row-normalization slightly
-    perturbs the column Gram set by `orthogonal_`, but the deviation is small
-    at typical shapes (R ≫ d) and the row-norm constraint is what the
-    downstream pullback metric most cares about.
-    """
-    R, d = W.shape
-    nn.init.orthogonal_(W)                                                       # Wᵀ W = I_d (columns orthonormal)
-    W.mul_((R / d) ** 0.5)                                                       # ‖rows‖² ≈ 1 on average
-    W.div_(W.norm(dim=1, keepdim=True).clamp_min(eps))                           # ‖rows‖ = 1 exactly
-
-
-@torch.no_grad()
-def balance_cp_gauge_(left: Tensor, right: Tensor, composition: Tensor,
-                      eps: float = 1e-8) -> dict[str, float]:
-    """One-shot minimum-norm gauge for CP storage.
-
-    The Composite representation is invariant under per-atom rescaling
-
-        L_a -> p_a L_a,  R_a -> q_a R_a,  C_:a -> C_:a / (p_a q_a).
-
-    For fixed represented bilinear forms, minimising the storage norm
-    ``||L_a||² + ||R_a||² + ||C_:a||²`` sets the three norms equal to their
-    geometric mean. This is only an initialization coordinate choice: it does
-    not constrain training and preserves gauge-invariant sparsifier scores.
-    """
-    l_norm = left.float().norm(dim=1).clamp_min(eps)
-    r_norm = right.float().norm(dim=1).clamp_min(eps)
-    c_norm = composition.float().norm(dim=0).clamp_min(eps)
-    target = (l_norm * r_norm * c_norm).pow(1.0 / 3.0)
-
-    l_scale = target / l_norm
-    r_scale = target / r_norm
-    c_scale = target / c_norm
-
-    left.mul_(l_scale[:, None].to(dtype=left.dtype, device=left.device))
-    right.mul_(r_scale[:, None].to(dtype=right.dtype, device=right.device))
-    composition.mul_(c_scale[None, :].to(dtype=composition.dtype, device=composition.device))
-
-    return {
-        "cp_gauge_target_norm_mean": target.mean().item(),
-        "cp_gauge_l_scale_mean": l_scale.mean().item(),
-        "cp_gauge_r_scale_mean": r_scale.mean().item(),
-        "cp_gauge_c_scale_mean": c_scale.mean().item(),
-        "cp_gauge_l_scale_min": l_scale.min().item(),
-        "cp_gauge_l_scale_max": l_scale.max().item(),
-        "cp_gauge_c_scale_min": c_scale.min().item(),
-        "cp_gauge_c_scale_max": c_scale.max().item(),
-    }
+def balance_cp_gauge_(left: Tensor, right: Tensor, composition: Tensor) -> None:
+    """In-place per-atom rescale so ``‖L_j‖ = ‖R_j‖ = ‖C_:j‖`` (geometric mean of
+    the three). Pure gauge choice — preserves the represented function. Cuts the
+    optimizer's first-few-steps norm chase."""
+    l_norm = left.float().norm(dim=1).clamp_min(1e-8)
+    r_norm = right.float().norm(dim=1).clamp_min(1e-8)
+    c_norm = composition.float().norm(dim=0).clamp_min(1e-8)
+    target = (l_norm * r_norm * c_norm).pow(1 / 3)
+    left.mul_((target / l_norm)[:, None].to(left.dtype))
+    right.mul_((target / r_norm)[:, None].to(right.dtype))
+    composition.mul_((target / c_norm)[None, :].to(composition.dtype))
 
 
 class Composite(Autoencoder, kind="composite"):
@@ -89,12 +43,14 @@ class Composite(Autoencoder, kind="composite"):
         self.left = nn.Linear(config.d_model, config.d_hidden, bias=False)
         self.right = nn.Linear(config.d_model, config.d_hidden, bias=False)
         self.composition = nn.Linear(config.d_hidden, config.d_latent, bias=False)
-        # UNTF init for L, R: unit-norm rows ⇒ CP atom dyads start at Frobenius
-        # norm 1, not (d_m/R) ≈ 0.06. Composition stays orthogonal — its row
-        # norms carry meaningful atom strength and shouldn't be normalized.
-        unit_norm_tight_frame_(self.left.weight.data)
-        unit_norm_tight_frame_(self.right.weight.data)
-        torch.nn.init.orthogonal_(self.composition.weight.data)
+        # UNTF init for L, R: orthogonal rows scaled so atom dyads l_a r_aᵀ start
+        # at Frobenius norm 1 (not (d_m/R) ≈ 0.06). Composition stays orthogonal
+        # — its row norms carry meaningful atom strength.
+        scale = (config.d_hidden / config.d_model) ** 0.5
+        for w in (self.left.weight.data, self.right.weight.data):
+            nn.init.orthogonal_(w)
+            w.mul_(scale).div_(w.norm(dim=1, keepdim=True).clamp_min(1e-8))
+        nn.init.orthogonal_(self.composition.weight.data)
 
     @property
     def sparsify(self):

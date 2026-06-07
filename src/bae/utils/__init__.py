@@ -12,7 +12,6 @@ script, not for a library user with their own ``(N, d)`` tensor.
 """
 from bae.utils.aurora import Aurora
 from bae.utils.cache import Activations, write_shards
-from bae.utils.hooks import Hooked
 from bae.utils.sparsifier import Sparsifier, topk_mask
 
 __all__ = ["Activations", "Aurora", "Sparsifier"]

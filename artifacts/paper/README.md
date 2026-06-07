@@ -14,7 +14,6 @@ Every figure has a `prepare()` (GPU; reads weights/activations, writes a cache u
 | `pareto` | [src/bae/figures/pareto.py](../../src/bae/figures/pareto.py) | α-sweep at layer 18 → MSE vs density Pareto front (three curves) |
 | `similarity` | [src/bae/figures/similarity.py](../../src/bae/figures/similarity.py) | Cross-α B_k similarity heatmaps (Frobenius + Hungarian, 4×2 grid) |
 | `composites` | [src/bae/figures/composites.py](../../src/bae/figures/composites.py) | Per-composite eigvals + manifold projections for two production AEs |
-| `feature` | [src/bae/figures/feature.py](../../src/bae/figures/feature.py) | Appendix: single-latent zoom + activation histogram for the active atlas |
 
 Re-rendering after a palette / layout edit doesn't need a re-`prepare`; only math changes that affect `compute()` need it. Outputs land in `artifacts/paper/figures/{pdf,png}/`.
 
@@ -87,7 +86,6 @@ Granularity matches `ALPHAS = (0.0, 0.1, …, 1.0)` in [src/bae/figures/__init__
 uv run figure all layers          # GPU; eval on cached layer-batches
 uv run figure all pareto          # GPU
 uv run figure all similarity      # GPU; pairwise B_k Frobenius
-uv run figure all feature         # CPU; reads an existing manifold dump
 ```
 
 Outputs land in `artifacts/paper/figures/{pdf,png}/`. See the figures table at the top for the full list and what each shows.

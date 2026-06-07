@@ -87,9 +87,6 @@ class Autoencoder(nn.Module):
         super().__init__()
         self.config = config
         self.composition: nn.Linear | None = None                           # bilinear kinds override in their __init__
-        # Set by from_path when reading a pre-bae config.json that inlined LM provenance,
-        # consumed by save() to write the sibling source.json on the next persist.
-        self._legacy_provenance: dict[str, str | int] | None = None
 
     @property
     def name(self) -> str:
@@ -129,60 +126,21 @@ class Autoencoder(nn.Module):
         reg = self.config.alpha * d.pow(2).mean()
         return mse + reg, {"mse": mse, "density": d.mean()}
 
-    # Legacy `kind` aliases for on-disk configs predating the bae rename. Each entry is
-    # documented in CHANGELOG.md under the renames that landed in the same release.
-    _kind_aliases: ClassVar[dict[str, str]] = {"topk": "baseline"}
-    # Legacy Config fields moved to a sibling source.json (or dropped entirely). Filtered
-    # from on-disk config.json so pre-bae checkpoints stay loadable.
-    _legacy_config_fields: ClassVar[frozenset[str]] = frozenset({"layer", "hook", "model_name"})
-
     @staticmethod
     def from_config(kind: str, **kw):
-        kind = Autoencoder._kind_aliases.get(kind, kind)
         return Autoencoder._subclasses[kind](Config(kind=kind, **kw))
 
     @staticmethod
     def from_path(folder: pathlib.Path | str) -> "Autoencoder":
-        """Load from a local folder containing ``config.json`` + ``model.safetensors``.
-        Use :meth:`from_hub` for the HuggingFace Hub round-trip.
-
-        Read-only on the filesystem: any legacy ``layer`` / ``hook`` / ``model_name``
-        fields inlined into a pre-bae ``config.json`` are attached to the returned AE
-        as ``_legacy_provenance``; :meth:`save` writes them into a sibling ``source.json``
-        when the AE is next persisted. This keeps :meth:`from_hub` from mutating the
-        HuggingFace snapshot cache and avoids parallel-load races on a shared folder."""
+        """Load from a folder containing ``config.json`` + ``model.safetensors``."""
         folder = pathlib.Path(folder)
-        data = json.loads((folder / "config.json").read_text())
-        legacy = {k: data.pop(k) for k in Autoencoder._legacy_config_fields & data.keys()}
-        ae = Autoencoder.from_config(**data)
+        ae = Autoencoder.from_config(**json.loads((folder / "config.json").read_text()))
         ae.load_state_dict(load_file(str(folder / "model.safetensors")), strict=True)
-        if legacy:
-            ae._legacy_provenance = legacy
         return ae
 
-    @staticmethod
-    def from_hub(repo: str) -> "Autoencoder":
-        """Download from HuggingFace Hub, then load via :meth:`from_path`.
-
-            ae = Autoencoder.from_hub("bae/qwen3.5-0.8b-l18-mlp-composite")
-        """
-        from huggingface_hub import snapshot_download  # lazy: only loaded on Hub path
-        return Autoencoder.from_path(snapshot_download(repo_id=repo))
-
     def save(self, folder: pathlib.Path) -> pathlib.Path:
-        """Write ``config.json`` + ``model.safetensors`` into ``folder``. If this AE was
-        loaded from a pre-bae directory whose ``config.json`` carried inlined LM
-        provenance, write the legacy fields out as ``source.json`` here (one-shot
-        migration, only when the target file doesn't already exist)."""
+        """Write ``config.json`` + ``model.safetensors`` into ``folder``."""
         folder.mkdir(parents=True, exist_ok=True)
         save_model(self, folder / "model.safetensors")
         (folder / "config.json").write_text(json.dumps(vars(self.config), indent=2))
-        if self._legacy_provenance and not (folder / "source.json").exists():
-            (folder / "source.json").write_text(json.dumps(self._legacy_provenance, indent=2))
         return folder
-
-    def push(self, folder: pathlib.Path, *, repo: str) -> None:
-        """Upload ``folder`` contents to HuggingFace Hub ``repo`` root. ``from_path(repo)``
-        round-trips."""
-        from huggingface_hub import HfApi  # lazy: only loaded on push
-        HfApi().upload_folder(folder_path=folder, repo_id=repo)

@@ -92,8 +92,7 @@ def _context_rows(out: pathlib.Path, vocab: dict, latent_ids: list[int],
           .with_row_index("row")
           .collect())
 
-    vocab_df = pl.DataFrame({"tok_id": [int(k) for k in vocab],
-                             "tok":    list(vocab.values())})
+    vocab_df = pl.DataFrame({"tok_id": [int(k) for k in vocab], "tok": list(vocab.values())})
     text = (df.lazy().explode("context")
             .join(vocab_df.lazy(), left_on="context", right_on="tok_id")
             .group_by("row", maintain_order=True)
