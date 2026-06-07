@@ -8,11 +8,11 @@ Examples:
     uv run python -m bae.cli.evaluate artifacts/weights/.../ae --scope activation
     uv run python -m bae.cli.evaluate artifacts/weights/.../ae --expensive-weight-metrics
 
-Each checkpoint keeps a local ``metrics.json`` cache. The CLI also upserts one
-row per evaluation into ``artifacts/evals/comparison.parquet`` plus a CSV mirror
-for quick inspection. Cache keys include the checkpoint fingerprint, metric
-schema version, activation source/sample size, and whether expensive weight
-metrics were requested.
+Every eval upserts one row into ``artifacts/evals/comparison.parquet``. That parquet
+IS the cache — re-running on an already-evaluated checkpoint with the same key
+(checkpoint fingerprint + metric-schema version + activation source/sample size +
+expensive-weight-metrics flag) returns the cached row instead of recomputing.
+Checkpoints stay immutable: nothing is written into ``<weights>/`` by evaluate.
 """
 
 import argparse
@@ -59,10 +59,6 @@ def _json_default(x: Any) -> Any:
     if isinstance(x, dt.datetime):
         return x.isoformat()
     raise TypeError(f"{type(x).__name__} is not JSON serialisable")
-
-
-def _json_dumps(obj: Any) -> str:
-    return json.dumps(obj, indent=2, sort_keys=True, default=_json_default)
 
 
 def _read_json(path: pathlib.Path) -> dict[str, Any]:
@@ -173,13 +169,6 @@ def _checkpoint_id(meta: dict[str, Any]) -> str:
     return str(meta["checkpoint/id"])
 
 
-def _load_cache(folder: pathlib.Path) -> dict[str, Any]:
-    path = folder / "metrics.json"
-    if not path.exists():
-        return {}
-    return json.loads(path.read_text())
-
-
 def _base_cache(meta: dict[str, Any]) -> dict[str, Any]:
     now = dt.datetime.now(dt.UTC).isoformat()
     return {
@@ -191,16 +180,47 @@ def _base_cache(meta: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _load_db_caches(db_path: pathlib.Path, weights: list[pathlib.Path],
+                    metadata: dict[pathlib.Path, dict[str, Any]]) -> dict[pathlib.Path, dict[str, Any]]:
+    """Reconstitute the per-checkpoint nested cache structure from comparison-parquet rows
+    (the inverse of :func:`_record_from_cache`). The parquet IS the cache — no per-checkpoint
+    JSON. Returns ``{folder: cache_dict}`` with empty dicts for never-evaluated checkpoints."""
+    if not db_path.exists():
+        return {w: {} for w in weights}
+    db = pl.read_parquet(db_path)
+    if "checkpoint/id" not in db.columns:
+        return {w: {} for w in weights}
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in db.iter_rows(named=True):
+        cid = str(row.get("checkpoint/id"))
+        if not cid or row.get("eval/version") != EVAL_CACHE_VERSION:
+            continue
+        cache = {
+            "version": EVAL_CACHE_VERSION,
+            "checkpoint_key": cid,
+            "checkpoint": {k: v for k, v in row.items()
+                           if k.startswith(("checkpoint/", "config/", "source/", "data/"))},
+            "updated_at": row.get("eval/updated_at"),
+        }
+        weight_key = {k.removeprefix("eval/weight/"): v for k, v in row.items()
+                      if k.startswith("eval/weight/") and v is not None}
+        if weight_key:
+            cache["weight_key"] = weight_key
+            cache["weight"] = {k: v for k, v in row.items() if k.startswith("weight/") and v is not None}
+        activation_key = {k.removeprefix("eval/activation/"): v for k, v in row.items()
+                          if k.startswith("eval/activation/") and v is not None}
+        if activation_key:
+            cache["activation_key"] = activation_key
+            cache["activation"] = {k: v for k, v in row.items() if k.startswith("acts/") and v is not None}
+        by_id[cid] = cache
+    return {w: by_id.get(_checkpoint_id(metadata[w]), {}) for w in weights}
+
+
 def _normalise_cache(cache: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
     if cache.get("version") != EVAL_CACHE_VERSION or cache.get("checkpoint_key") != _checkpoint_id(meta):
         return _base_cache(meta)
     cache["checkpoint"] = meta
     return cache
-
-
-def _write_cache(folder: pathlib.Path, cache: dict[str, Any]) -> None:
-    cache["updated_at"] = dt.datetime.now(dt.UTC).isoformat()
-    (folder / "metrics.json").write_text(_json_dumps(cache))
 
 
 def _activation_path(source: dict[str, Any], override: pathlib.Path | None) -> pathlib.Path:
@@ -300,10 +320,9 @@ def _evaluate_one(folder: pathlib.Path, cache: dict[str, Any], *,
     if need_a:
         cache["activation"] = metrics.activation_summary(ae, acts)
         cache["activation_key"] = activation_key
-    _write_cache(folder, cache)
+    cache["updated_at"] = dt.datetime.now(dt.UTC).isoformat()
     if device.type == "cuda":
         torch.cuda.empty_cache()
-    logger.info(f"wrote {folder / 'metrics.json'}")
     return cache
 
 
@@ -349,7 +368,6 @@ def _upsert_db(records: list[dict[str, Any]], db_path: pathlib.Path) -> pl.DataF
     if sort_cols:
         full = full.sort(sort_cols)
     full.write_parquet(db_path)
-    full.write_csv(db_path.with_suffix(".csv"))
     logger.info(f"comparison DB now has {full.height:,} rows: {db_path}")
     return full
 
@@ -427,7 +445,7 @@ def main() -> None:
     ap.add_argument("--device", default="auto",
                     help="auto, cuda, cuda:0, or cpu (default auto)")
     ap.add_argument("--fresh", action="store_true",
-                    help="recompute requested metrics even when metrics.json has a matching cache key")
+                    help="recompute requested metrics even when the comparison DB has a matching cache key")
     ap.add_argument("--hash-weights", action="store_true",
                     help="hash model.safetensors for checkpoint identity instead of size+mtime only")
     ap.add_argument("--expensive-weight-metrics", action="store_true",
@@ -448,7 +466,7 @@ def main() -> None:
     want_weight = args.scope in ("all", "weight")
     want_acts = args.scope in ("all", "activation")
     metadata = {w: _checkpoint_metadata(w, hash_weights=args.hash_weights) for w in weights}
-    caches = {w: _load_cache(w) for w in weights}
+    caches = _load_db_caches(args.db, weights, metadata)
     records: list[dict[str, Any]] = []
 
     if want_acts:
