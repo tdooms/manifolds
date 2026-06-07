@@ -26,7 +26,8 @@ def main() -> None:
     if args.phase == "list":
         print("\n".join(figures.FIGURES))
         return
-    assert args.names, f"phase={args.phase!r} requires at least one figure name"
+    if not args.names:
+        p.error(f"phase={args.phase!r} requires at least one figure name")
     for name in args.names:
         prepare, plot = figures.FIGURES[name]
         cache_dir = figures.CACHE / name

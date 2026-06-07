@@ -60,9 +60,10 @@ def main() -> None:
     lev_C = row_leverage(C)
     # SVD invariant: U has min(m,n) orthonormal columns, so Σᵢ ‖Uᵢ‖² = min(m,n) by construction.
     # Loose tolerance: weights are stored bf16, SVD computed fp32.
-    assert torch.allclose(lev_L.sum(), torch.tensor(float(min(L.shape))), rtol=1e-2)
-    assert torch.allclose(lev_R.sum(), torch.tensor(float(min(R.shape))), rtol=1e-2)
-    assert torch.allclose(lev_C.sum(), torch.tensor(float(min(C.shape))), rtol=1e-2)
+    for label, lev, weight in (("L", lev_L, L), ("R", lev_R, R), ("C", lev_C, C)):
+        expected = float(min(weight.shape))
+        if not torch.allclose(lev.sum(), torch.tensor(expected), rtol=1e-2):
+            raise RuntimeError(f"{label} row-leverage sum {lev.sum().item():.3f} ≠ min(shape)={expected}")
 
     inh = inherited(C, lev_L, lev_R)
 

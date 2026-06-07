@@ -54,7 +54,7 @@ def sample(ae, cache, ids: Tensor, *,
 
     # Spectrum + top-3 eigvecs by |λ|, via the active-span eigendecomposition
     # (never materialises the d_model × d_model B_k); chunked for the memory budget.
-    eigvals, top3 = forms(ae, ids, chunk=chunk)
+    eigvals, top3 = forms(ae, ids)
 
     # Pass 1: per-latent mean of h_k over the full stream.
     h_sum = torch.zeros(m, device=device)

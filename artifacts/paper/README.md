@@ -121,13 +121,7 @@ ETA ~2:15 hr on a 4080.
 
 The production composite is trained with `torch.optim.Muon` on tall matrices (`L`, `R` are `16384 × 1024`, 16:1) — the regime [Tilde's Aurora post](https://blog.tilderesearch.com/blog/aurora) flags for bimodal row-leverage in Muon's polar-factor update. `uv run collapse <weights>` audits any trained AE: reads the existing dashboard `index.feather` for per-latent `importance` / `density` / `support`, computes Aurora row-leverage for every 2-D weight via SVD, writes a Plotly HTML report to `artifacts/paper/figures/collapse-<name>.html`. The audit on production is at [artifacts/reports/aurora-collapse-audit.md](../reports/aurora-collapse-audit.md).
 
-Aurora itself is implemented in [src/bae/aurora.py](../../src/bae/aurora.py) — drop-in surface for `torch.optim.Muon` with two extra knobs (`pp_iterations=2`, `pp_beta=0.5`) that wrap Newton–Schulz in a damped row-norm uniformisation. The Aurora-vs-Muon comparison is a transient pilot at [workspace/transient/train_aurora.py](../../workspace/transient/train_aurora.py), hardcoded to the paper-sweep recipe (`steps=1024, batch_size=32`, 16× fewer tokens than production):
-
-```bash
-uv run python workspace/transient/train_aurora.py --activations data/activations/qwen3.5-0.8b-l18-mlp --project bae
-```
-
-The script logs left/right row-leverage histograms to wandb every 64 steps. After it finishes, `uv run dashboard <weights>` then `uv run collapse <weights>` reproduce the audit on the Aurora checkpoint for side-by-side comparison.
+Aurora itself is implemented in [src/bae/train/aurora.py](../../src/bae/train/aurora.py) — drop-in surface for `torch.optim.Muon` with two extra knobs (`pp_iterations=2`, `pp_beta=0.5`) that wrap Newton–Schulz in a damped row-norm uniformisation. To reproduce the Aurora-vs-Muon comparison, train with `optimizer=aurora` vs `optimizer=muon` on the same activation cache and tags, then `uv run atlas <weights>` + `uv run collapse <weights>` on each for side-by-side leverage audits.
 
 Promote a checkpoint manually:
 

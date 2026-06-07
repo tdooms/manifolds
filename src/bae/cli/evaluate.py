@@ -5,12 +5,14 @@ Examples:
     uv run python -m bae.cli.evaluate artifacts/weights/qwen3.5-0.8b-l18-mlp/composite-...
     uv run python -m bae.cli.evaluate artifacts/weights/qwen3.5-0.8b-l18-mlp --include '*aurora*'
     uv run python -m bae.cli.evaluate artifacts/weights/.../ae1 artifacts/weights/.../ae2 --pairwise
-    uv run python -m bae.cli.evaluate artifacts/weights/.../ae --scope weight --fresh
+    uv run python -m bae.cli.evaluate artifacts/weights/.../ae --scope activation
+    uv run python -m bae.cli.evaluate artifacts/weights/.../ae --expensive-weight-metrics
 
 Each checkpoint keeps a local ``metrics.json`` cache. The CLI also upserts one
 row per evaluation into ``artifacts/evals/comparison.parquet`` plus a CSV mirror
 for quick inspection. Cache keys include the checkpoint fingerprint, metric
-schema version, activation source, and activation sample size.
+schema version, activation source/sample size, and whether expensive weight
+metrics were requested.
 """
 
 import argparse
@@ -46,10 +48,6 @@ HEADLINE_COLUMNS = (
     "acts/nmse/p90",
     "acts/density/mean",
     "acts/dead_latents/quantitative_fraction",
-    "acts/antisym_nmse/mean",
-    "acts/trace_nmse/mean",
-    "acts/dual_frame_probe/sub_frame_gap_nmse/mean",
-    "acts/dual_frame_probe/sub_frame_gap_over_tied",
     "weight/pair_cos_max/mean",
     "weight/component_usage/max_over_mean",
 )
@@ -233,10 +231,11 @@ def _activation_key(source: dict[str, Any], path: pathlib.Path, *,
     }
 
 
-def _weight_key(meta: dict[str, Any]) -> dict[str, Any]:
+def _weight_key(meta: dict[str, Any], *, expensive: bool) -> dict[str, Any]:
     return {
         "metric_version": EVAL_CACHE_VERSION,
         "checkpoint_id": _checkpoint_id(meta),
+        "expensive": expensive,
     }
 
 
@@ -275,10 +274,11 @@ def _evaluate_one(folder: pathlib.Path, cache: dict[str, Any], *,
                   want_acts: bool,
                   acts: torch.Tensor | None,
                   activation_key: dict[str, Any] | None,
+                  expensive_weight_metrics: bool,
                   device: torch.device,
                   fresh: bool) -> dict[str, Any]:
     cache = _normalise_cache(cache, meta)
-    weight_key = _weight_key(meta)
+    weight_key = _weight_key(meta, expensive=expensive_weight_metrics)
     need_w = want_weight and (fresh or "weight" not in cache or not _same_key(cache.get("weight_key"), weight_key))
     need_a = want_acts and (
         fresh
@@ -295,7 +295,7 @@ def _evaluate_one(folder: pathlib.Path, cache: dict[str, Any], *,
     logger.info(f"evaluating {folder.name} (weight={need_w}, activation={need_a})")
     ae = Autoencoder.from_path(folder).to(device).float().eval()
     if need_w:
-        cache["weight"] = metrics.weight_summary(ae)
+        cache["weight"] = metrics.weight_summary(ae, expensive=expensive_weight_metrics)
         cache["weight_key"] = weight_key
     if need_a:
         cache["activation"] = metrics.activation_summary(ae, acts)
@@ -408,7 +408,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("weights", nargs="+", type=pathlib.Path,
                     help="checkpoint folders or roots to scan for checkpoints")
-    ap.add_argument("--scope", choices=("all", "weight", "activation"), default="all",
+    ap.add_argument("--scope", choices=("all", "weight", "activation"), default="weight",
                     help="metric family to compute")
     ap.add_argument("--n-batches", type=int, default=N_BATCHES,
                     help=f"activation metric batches to load (default {N_BATCHES} ~= 32K tokens)")
@@ -430,6 +430,8 @@ def main() -> None:
                     help="recompute requested metrics even when metrics.json has a matching cache key")
     ap.add_argument("--hash-weights", action="store_true",
                     help="hash model.safetensors for checkpoint identity instead of size+mtime only")
+    ap.add_argument("--expensive-weight-metrics", action="store_true",
+                    help="include SVD/operator-norm and Khatri-Rao eigenspectrum diagnostics")
     ap.add_argument("--db", type=pathlib.Path, default=DEFAULT_DB,
                     help=f"comparison parquet (default {DEFAULT_DB}); point at a scratch path to skip canonical DB")
     ap.add_argument("--pairwise", action="store_true",
@@ -490,6 +492,7 @@ def main() -> None:
                 want_acts=want_acts,
                 acts=acts,
                 activation_key=group["key"],
+                expensive_weight_metrics=args.expensive_weight_metrics,
                 device=device,
                 fresh=args.fresh,
             )

@@ -32,7 +32,7 @@ Seven `uv run` entrypoints, Hydra-driven where it matters (`train.yaml`, `extrac
 | --- | --- | --- |
 | `uv run extract` | streamed HF dataset | `data/activations/...` |
 | `uv run train activations=<path>` | cache | `artifacts/weights/...` |
-| `uv run evaluate <weights>...` | weights + cache | `artifacts/evals/<name>.parquet` |
+| `uv run evaluate <weights>...` | weights; cache with `--scope activation/all` | `artifacts/evals/<name>.parquet` |
 | `uv run atlas <weights>` | weights + cache | `artifacts/manifolds/.../<latent>.feather` |
 | `uv run cluster <weights> <latent_id>` | atlas | `artifacts/manifolds/.../latent_NNNNN.cluster.json` |
 | `uv run figure prepare\|plot\|all <fig>` | weights + cache | `artifacts/paper/figures/...` |
@@ -81,7 +81,7 @@ Each class implements `encode(x) → latent` + `reconstruction(latent, x) → (r
 
 ## Analysis
 
-[`Manifold`](src/bae/analysis/manifold.py) eigendecomposes each composite's symmetric form `B_k = Σⱼ D[k,j]·(lⱼrⱼᵀ + rⱼlⱼᵀ)/2` and projects each input onto the top-3 eigvecs (3D scatter), colored by `xᵀ|B_k|x ≥ 0` (the PSD operator-absolute, no cancellation). `atlas.write(...)` lays out the per-latent feathers + index a downstream visualizer reads.
+[`atlas`](src/bae/analysis/atlas.py) eigendecomposes each composite's symmetric form `B_k = Σⱼ D[k,j]·(lⱼrⱼᵀ + rⱼlⱼᵀ)/2` and projects each input onto the top-3 eigvecs (3D scatter), colored by `xᵀ|B_k|x ≥ 0` (the PSD operator-absolute, no cancellation). `atlas.write(...)` lays out the per-latent feathers + index a downstream visualizer reads.
 
 `canonicalize()` is a pure gauge fix: `‖L_j‖ = ‖R_j‖ = 1` and `⟨L_j, R_j⟩ ≥ 0`, with the absorbed scale moved into `D`. Forward, loss, and `B_k` are invariant. Run before rendering so the displayed signs and magnitudes are canonical.
 
@@ -114,7 +114,7 @@ src/bae/
   composite.py       Composite (kind="composite") + Quadratic(Composite)
   primitive.py       Primitive (kind="atomic")
   baseline.py        Baseline (kind="baseline") — linear top-k SAE
-  analysis/          manifold, spectrum, similarity, atlas, forms, metrics
+  analysis/          atlas, clusters, curation, metrics
   cli/               train, extract, evaluate, atlas, cluster, figure, collapse
   figures/           paper figure modules
   utils/             Activations, Aurora, Sparsifier, hooks

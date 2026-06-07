@@ -32,42 +32,41 @@ DEAD_LATENT_FIRING_RATE = 1e-3                                              # fi
 SIMILARITY_THRESHOLDS: tuple[float, ...] = (0.9, 0.95, 0.99)                # |cos(B_k, B_k')| ≥ t = duplicate
 DEAD_ROW_LEVERAGE_RATIO = 0.5                                               # leverage < this·target = dead
 ACTIVATION_CHUNK = 8192                                                     # tokens per chunk; bounds peak VRAM
+FORMS_WORKING_SET = 2**28                                                   # float32 cap on forms()'s (b, d, 2s) chunk
 
 
 # ── bilinear forms ───────────────────────────────────────────────────────────
 
 
-def forms(ae: Composite, ids: Tensor, *, chunk: int = 128) -> tuple[Tensor, Tensor]:
-    """Per-latent spectrum + top-3 eigenvectors of ``B_k = Σⱼ C[k,j]·sym(lⱼrⱼᵀ)``.
-
-    ``B_k`` has rank ≤ 2·‖C[k]‖₀. When that's below ``d_model`` (sparse ``C`` — the
-    composite case) we never form the ``d×d`` operator: on the active atoms ``B_k = W M Wᵀ``
-    with ``W = [Lⱼ | Rⱼ]ᵀ``, so a reduced QR ``W = QS`` reduces the spectrum to a tiny
-    symmetric ``eigh`` of ``S M Sᵀ`` (built from the QR factor directly — the ``2s×2s`` ``M``
-    is never materialised either) and lifts eigenvectors back as ``Q Y``. When ``C`` is dense
-    (quadratic) ``B_k`` is ~full rank, so the ``d×d`` operator is irreducible and we materialise
-    it. Returns ``eigvals (m, d_model)`` (nonzero λ, zero-padded) and ``top3 (m, d_model, 3)``."""
+def forms(ae: Composite, ids: Tensor) -> tuple[Tensor, Tensor]:
+    """Per-latent spectrum + top-3 eigenvectors of ``B_k = Σⱼ C[k,j]·sym(lⱼrⱼᵀ)`` — never
+    forming the ``d_model × d_model`` operator, with peak memory flat in both latent count and
+    support. On its active atoms ``B_k = W M Wᵀ`` (``W = [Lⱼ | Rⱼ]ᵀ``); a reduced QR ``W = QS``
+    reduces the spectrum to a symmetric ``eigh`` of ``S M Sᵀ`` built straight from the QR factor
+    (neither the ``d×d`` operator nor the ``2s×2s`` ``M`` is materialised), eigenvectors lifted
+    back as ``Q Y``. The working set ``(b, d, 2s)`` is bounded by sizing the latent-chunk ``b`` to
+    the support ``s`` (:data:`FORMS_WORKING_SET`), so a sparse composite (tiny ``s``, large ``b``)
+    and a dense quadratic (``s = h``, small ``b``) both stay in budget — neither OOMs. Returns
+    ``eigvals (m, d_model)`` (nonzero λ, zero-padded) and ``top3 (m, d_model, 3)``."""
     left, right, comp = ae.left.weight.float(), ae.right.weight.float(), ae.composition.weight
     d = ae.config.d_model
+    s_max = max(int((comp[ids].abs() > ZERO_THRESHOLD).sum(-1).max()), 2)
+    chunk = max(1, FORMS_WORKING_SET // (d * 2 * s_max))                # bound the (b, d, 2s) working set
     eigvals = torch.zeros(len(ids), d, device=comp.device)
     top3 = torch.zeros(len(ids), d, 3, device=comp.device)
     for start in range(0, len(ids), chunk):
-        coef_full = comp[ids[start:start + chunk]]                          # (b, h)
+        coef_full = comp[ids[start:start + chunk]]                      # (b, h)
         b = coef_full.shape[0]
-        s = int((coef_full.abs() > ZERO_THRESHOLD).sum(-1).max())          # chunk's max support
-        if 2 * s < d:                                                       # low rank ⇒ active span, no d×d
-            atoms = coef_full.abs().topk(s, dim=-1).indices                # (b, s) active atoms by |c|
-            coef = coef_full.gather(-1, atoms).float()                     # (b, s) signed coefficients
-            w = torch.cat([left[atoms], right[atoms]], dim=1).mT           # (b, d, 2s) = [U | V]
-            q, tri = torch.linalg.qr(w, mode="reduced")                    # q (b,d,rk), tri (b,rk,2s)
-            chart = (tri[..., :s] * coef[:, None, :]) @ tri[..., s:].mT     # (b,rk,rk): U diag(c) Vᵀ in QR chart
-            lam, vec = torch.linalg.eigh(0.5 * (chart + chart.mT))         # = eigh(S M Sᵀ), no 2s×2s M
-            evecs = q @ vec                                                 # (b,d,rk)
-        else:                                                              # ~full rank ⇒ d×d is irreducible
-            sym = torch.einsum("bh,ha,he->bae", coef_full.float(), left, right)
-            lam, evecs = torch.linalg.eigh(0.5 * (sym + sym.mT))           # (b,d), (b,d,d)
+        s = max(int((coef_full.abs() > ZERO_THRESHOLD).sum(-1).max()), 2)  # ≥2 ⇒ rank ≥3 for top-3
+        atoms = coef_full.abs().topk(s, dim=-1).indices                # (b, s) active atoms by |c|
+        coef = coef_full.gather(-1, atoms).float()                     # (b, s) signed coefficients
+        w = torch.cat([left[atoms], right[atoms]], dim=1).mT           # (b, d, 2s) = [U | V]
+        q, tri = torch.linalg.qr(w, mode="reduced")                    # q (b,d,rk), tri (b,rk,2s)
+        chart = (tri[..., :s] * coef[:, None, :]) @ tri[..., s:].mT     # (b,rk,rk) = S M Sᵀ, no 2s×2s M
+        lam, vec = torch.linalg.eigh(0.5 * (chart + chart.mT))
+        evecs = q @ vec                                                 # (b,d,rk)
         eigvals[start:start + b, :lam.shape[-1]] = lam
-        sel = lam.abs().topk(3, dim=-1).indices                            # (b, 3) largest |λ|
+        sel = lam.abs().topk(3, dim=-1).indices                        # (b, 3) largest |λ|
         top3[start:start + b] = evecs.take_along_dim(sel[:, None, :], dim=2)
     return eigvals, top3
 

@@ -34,7 +34,6 @@ dependencies = [
     "pyarrow>=22.0.0",
     "loguru>=0.7.3",
     "beartype>=0.18",
-    "matplotlib>=3.10.9",
 ]
 
 [project.optional-dependencies]

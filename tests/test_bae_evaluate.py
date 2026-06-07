@@ -61,9 +61,21 @@ def test_weight_summary_handles_bilinear_without_composition_and_linear_baseline
     atomic_summary = metrics.weight_summary(atomic)
     baseline_summary = metrics.weight_summary(baseline)
 
-    assert "weight/left/effective_rank" in atomic_summary
+    assert "weight/left/row_norm/mean" in atomic_summary
+    assert "weight/left/effective_rank" not in atomic_summary
     assert "weight/khatri_rao_kappa/worst" not in atomic_summary
-    assert "weight/decoder/effective_rank" in baseline_summary
+    assert "weight/decoder/row_norm/mean" in baseline_summary
     assert "weight/pair_cos_max/mean" in baseline_summary
 
+    expensive_summary = metrics.weight_summary(atomic, expensive=True)
 
+    assert "weight/left/effective_rank" in expensive_summary
+
+
+def test_weight_key_tracks_expensive_flag():
+    meta = {"checkpoint/id": "same"}
+
+    cheap = evaluate._weight_key(meta, expensive=False)
+    expensive = evaluate._weight_key(meta, expensive=True)
+
+    assert cheap != expensive

@@ -66,9 +66,9 @@ class Composite(Autoencoder, kind="composite"):
 
     def reconstruction(self, latent, x):
         """``(recon_sq, cross, target)``. Projects ``latent`` through ``Cᵀ`` to get the
-        bilinear-hidden ``g``, then the tile-pair sum. bf16 autocast on the matmul block;
-        recon_sq returned in fp32 for the loss arithmetic upstream."""
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        bilinear-hidden ``g``, then the tile-pair sum. bf16 autocast on the matmul block
+        when running on CUDA; CPU path stays in fp32. recon_sq is float upstream."""
+        with torch.autocast(latent.device.type, dtype=torch.bfloat16, enabled=latent.is_cuda):
             g = (latent @ self.composition.weight).view(*latent.shape[:-1], self.tiles, -1)
             left = self.left.weight.view(self.tiles, -1, self.config.d_model)
             right = self.right.weight.view(self.tiles, -1, self.config.d_model)

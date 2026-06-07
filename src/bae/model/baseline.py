@@ -16,11 +16,13 @@ class Baseline(Autoencoder, kind="baseline"):
 
     def __init__(self, config) -> None:
         super().__init__(config)
+        if config.k is None or not 1 <= config.k <= config.d_latent:
+            raise ValueError(f"Baseline.k must be in [1, d_latent={config.d_latent}]; got {config.k!r}")
         self.k = config.k
         self.encoder = nn.Linear(config.d_model, config.d_latent, bias=False)
         self.decoder = nn.Linear(config.d_latent, config.d_model, bias=False)
 
-        torch.nn.init.orthogonal_(self.encoder.weight)
+        nn.init.orthogonal_(self.encoder.weight)
         with torch.no_grad():
             self.decoder.weight.copy_(self.encoder.weight.T)                # tied init
 

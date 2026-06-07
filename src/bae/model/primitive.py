@@ -2,11 +2,11 @@
 bottleneck. ``recon = hᵀKh`` under the symmetric-quotient Gram ``K⁺`` is evaluated
 tile-by-tile so the ``d_latent × d_latent`` Gram never materialises.
 
-:class:`Composite` extends this class: it adds a composition matrix between the bilinear
-features and the latents, overrides ``encode`` and ``reconstruction`` to thread that
-matrix through. The shared :func:`tile_recon_sq` primitive at the top does the actual
-``hᵀKh`` arithmetic in both kinds, in the symmetric quotient — the only subspace
-the bilinear encoder can represent.
+Sibling of :class:`bae.model.composite.Composite`. Composite adds a composition
+matrix between the bilinear features and the latents; both kinds share the
+:func:`bae.model.reconstruct.tile_recon_sq` primitive for the actual ``hᵀKh``
+arithmetic, in the symmetric quotient — the only subspace the bilinear encoder
+can represent.
 """
 from itertools import combinations_with_replacement
 
