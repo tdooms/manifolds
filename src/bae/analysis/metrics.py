@@ -26,6 +26,7 @@ from bae import Autoencoder
 from bae.analysis import EPSILON, ZERO_THRESHOLD
 from bae.model.composite import Composite
 from bae.model.primitive import Primitive
+from bae.model.reconstruct import sym_gram
 
 FIRE_THRESHOLD = 1e-3                                                       # |h| > this counts as firing
 DEAD_LATENT_FIRING_RATE = 1e-3                                              # firing rate below = dead
@@ -74,19 +75,15 @@ def encoder_support(ae, ids: Tensor) -> Tensor:
 
 @torch.no_grad()
 def cross_gram(a: Autoencoder, b: Autoencoder) -> Tensor:
-    """Pairwise Frobenius inner ``⟨B_k^a, B_{k'}^b⟩_F`` of the bilinear forms.
-    Both AEs must expose ``.left`` and ``.right`` (Primitive or Composite); if
-    either is a Composite (``.composition is not None``) its composition matrix
-    is folded into the corresponding side. Polarisation of the symmetric rank-2
-    form ``½(lrᵀ+rlᵀ)`` — four pairwise Grams, Hadamard-combined."""
-    L_a, R_a = a.left.weight, a.right.weight
-    L_b, R_b = b.left.weight, b.right.weight
-    M = 0.5 * ((L_a @ L_b.T) * (R_a @ R_b.T) + (L_a @ R_b.T) * (R_a @ L_b.T))
+    """Pairwise Frobenius inner ``⟨B_k^a, B_{k'}^b⟩_F`` of the bilinear forms: the
+    symmetric-atom Gram (:func:`bae.model.sym_gram`) with each AE's composition folded
+    in. Both AEs must expose ``.left`` / ``.right`` (Primitive or Composite)."""
+    gram = sym_gram(a.left.weight, a.right.weight, b.left.weight, b.right.weight)
     if a.composition is not None:
-        M = a.composition.weight @ M
+        gram = a.composition.weight @ gram
     if b.composition is not None:
-        M = M @ b.composition.weight.T
-    return M
+        gram = gram @ b.composition.weight.T
+    return gram
 
 
 @torch.no_grad()
