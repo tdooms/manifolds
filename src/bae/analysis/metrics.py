@@ -32,7 +32,7 @@ DEAD_LATENT_FIRING_RATE = 1e-3                                              # fi
 SIMILARITY_THRESHOLDS: tuple[float, ...] = (0.9, 0.95, 0.99)                # |cos(B_k, B_k')| ≥ t = duplicate
 DEAD_ROW_LEVERAGE_RATIO = 0.5                                               # leverage < this·target = dead
 ACTIVATION_CHUNK = 8192                                                     # tokens per chunk; bounds peak VRAM
-FORMS_WORKING_SET = 2**28                                                   # float32 cap on forms()'s (b, d, 2s) chunk
+FORMS_WORKING_SET = 2**26                                                   # float32 cap on forms()'s (b, d, 2s) chunk
 
 
 # ── bilinear forms ───────────────────────────────────────────────────────────

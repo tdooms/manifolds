@@ -37,7 +37,7 @@ INT8_MAX = 127                                                              # qu
 
 @torch.no_grad()
 def sample(ae, cache, ids: Tensor, *,
-           steps: int, n_samples: int = 8192, chunk: int = 128,
+           steps: int, n_samples: int = 8192,
            ) -> tuple[DataFrame, DataFrame]:
     """Two streaming passes over ``cache``. Pass 1 collects the per-latent mean ``μ_k``
     so density can match the loss (centred on the per-batch mean — see :meth:`loss_fn`).

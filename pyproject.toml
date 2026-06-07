@@ -37,7 +37,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff", "hypothesis>=6"]
+dev = ["pytest", "ruff", "ty", "hypothesis>=6"]
 examples = ["scanpy>=1.10", "anndata", "pooch"]                         # MNIST uses sklearn (already in core); scRNA needs scanpy + pooch for the Tabula Sapiens download
 
 [tool.ruff]
@@ -60,6 +60,28 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "**/__init__.py"            = ["F401", "F403"]
 "tests/*"                   = ["E741"]
+
+[tool.ty.src]
+include = ["src"]
+
+[tool.ty.rules]
+# ty (pre-1.0) doesn't yet model torch's overload-heavy stubs or polars' lazy/eager
+# DataFrame union: it reports Tensor operators (@, *, +), Tensor calls, `.weight` on
+# nn.Module, and LazyFrame.collect() return types as errors, and that noise cascades
+# into the argument / return / iteration / assignment / override checks. On a
+# torch + polars codebase these categories are unreliable, so they're silenced. ty
+# runs here as a fast import/syntax smoke. `unresolved-import` stays on (it catches
+# real broken imports — e.g. a moved module); optional research deps are ignored
+# inline at the import site via `# ty: ignore[unresolved-import]`.
+unsupported-operator = "ignore"
+call-non-callable = "ignore"
+unresolved-attribute = "ignore"
+invalid-argument-type = "ignore"
+invalid-assignment = "ignore"
+invalid-return-type = "ignore"
+invalid-method-override = "ignore"
+not-iterable = "ignore"
+unknown-argument = "ignore"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
