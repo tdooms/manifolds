@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch import nn
 
-from bae.utils.sparsifier import Sparsifier
+from bae.train.sparsifier import Sparsifier
 
 
 def test_smooth_log_schedule_endpoints_and_midpoint():

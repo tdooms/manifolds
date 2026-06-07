@@ -19,7 +19,7 @@ from torch.backends import opt_einsum
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from bae import ACTIVATIONS
-from bae.utils import write_shards
+from bae.data import write_shards
 
 
 @hydra.main(config_path="conf", config_name="extract", version_base=None)

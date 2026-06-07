@@ -7,7 +7,7 @@ import torch
 
 from bae import Autoencoder
 from bae.analysis.atlas import sample
-from bae.utils import Activations, write_shards
+from bae.data import Activations, write_shards
 
 META = {"model_name": "fake", "layer": 0, "hook": "mlp",
         "dataset_name": "ds", "dataset_subset": "s", "sequence_length": 1}
@@ -26,7 +26,7 @@ def _setup(tmp_path, *, dim=8, d_hidden=16, d_latent=8, steps=4, batch=4):
     write_shards(tmp_path, _fake_source(steps, batch, dim), meta=META, steps=steps, shard_size=8)
     cache = Activations(path=tmp_path, batch_size=batch)
     ae = Autoencoder.from_config(kind="composite", d_model=dim, d_hidden=d_hidden,
-                                 d_latent=d_latent, alpha=0.0, tiles=1).float()
+                                 d_latent=d_latent, alpha=0.0).float()
     return ae, cache
 
 

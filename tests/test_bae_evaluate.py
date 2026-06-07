@@ -55,7 +55,7 @@ def test_upsert_db_replaces_existing_eval_id_and_keeps_new_columns(tmp_path):
 
 
 def test_weight_summary_handles_bilinear_without_composition_and_linear_baseline():
-    atomic = Autoencoder.from_config(kind="atomic", d_model=4, d_latent=8, alpha=0.0, tiles=1).float()
+    atomic = Autoencoder.from_config(kind="atomic", d_model=4, d_latent=8, alpha=0.0).float()
     baseline = Autoencoder.from_config(kind="baseline", d_model=4, d_latent=8, alpha=0.0, k=2).float()
 
     atomic_summary = metrics.weight_summary(atomic)

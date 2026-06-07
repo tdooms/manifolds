@@ -12,7 +12,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from torch.optim import Muon
 
-from bae.utils.aurora import Aurora, aurora, polar
+from bae.train.aurora import Aurora, aurora, polar
 
 
 @given(data=st.data(), seed=st.integers(min_value=0, max_value=2**31 - 1))

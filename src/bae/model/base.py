@@ -49,7 +49,6 @@ class Config:
     d_hidden: int | None = None
     alpha: float = 0.0          # weight on the density penalty
     tags: tuple[str, ...] = ()
-    tiles: int = 1              # bilinear tile-pair count (memory chunking, not architecture)
     k: int | None = None        # Baseline only: features kept per token
 
     def __post_init__(self):

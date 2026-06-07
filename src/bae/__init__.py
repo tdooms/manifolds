@@ -33,17 +33,20 @@ LOGS = DATA / "logs"
 WEIGHTS = ARTIFACTS / "weights"
 MANIFOLDS = ARTIFACTS / "manifolds"
 
-# Subclass imports go after the constants so ``base.py`` can import the constants from us.
-from bae.base import Autoencoder, Config  # noqa: E402
-from bae.baseline import Baseline  # noqa: E402
-from bae.composite import Composite, Quadratic  # noqa: E402
-from bae.primitive import Primitive  # noqa: E402
+# Library surface, imported after the constants. ``bae.model`` registers every AE kind;
+# ``bae.data`` / ``bae.train`` hold the cache reader and the optimizer + sparsifier.
+from bae.data import Activations  # noqa: E402
+from bae.model import Autoencoder, Baseline, Composite, Config, Primitive, Quadratic  # noqa: E402
+from bae.train import Aurora, Sparsifier  # noqa: E402
 
 __all__ = [
+    "Activations",
+    "Aurora",
     "Autoencoder",
     "Baseline",
     "Composite",
     "Config",
     "Primitive",
     "Quadratic",
+    "Sparsifier",
 ]

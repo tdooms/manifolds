@@ -3,7 +3,6 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from bae import Autoencoder
-from bae.composite import balance_cp_gauge_
 
 
 def _sym_forms(ae) -> torch.Tensor:
@@ -31,8 +30,7 @@ def test_composite_reconstruction_matches_materialized_symmetric_forms(
     ``‖Σₖ hₖ Bₖ‖²``. Holds across any (d_model, d_hidden, d_latent, n_tokens, seed)."""
     torch.manual_seed(seed)
     ae = Autoencoder.from_config(
-        kind="composite", d_model=d_model, d_hidden=d_hidden, d_latent=d_latent,
-        alpha=0.0, tiles=1,
+        kind="composite", d_model=d_model, d_hidden=d_hidden, d_latent=d_latent, alpha=0.0,
     ).double()
     x = torch.randn(n_tokens, d_model, dtype=torch.float64)
 
@@ -51,7 +49,7 @@ def test_composite_importance_is_symmetric_atom_norm_and_gauge_invariant():
     ``(lⱼ, rⱼ) → (s·lⱼ, rⱼ/s)`` (and the absorbing ``C/(pq)`` rescale)."""
     torch.manual_seed(2)
     ae = Autoencoder.from_config(
-        kind="composite", d_model=5, d_hidden=9, d_latent=4, alpha=0.0, tiles=1,
+        kind="composite", d_model=5, d_hidden=9, d_latent=4, alpha=0.0,
     ).double()
 
     left = ae.left.weight
@@ -74,20 +72,3 @@ def test_composite_importance_is_symmetric_atom_norm_and_gauge_invariant():
     assert torch.allclose(ae.importance(ae.composition.weight), score_before, atol=1e-6, rtol=1e-6)
 
 
-def test_composite_gauge_init_preserves_symmetric_importance():
-    """``balance_cp_gauge_`` is a pure coordinate change: per-atom rescale that
-    leaves represented forms invariant. Sparsifier importance must therefore be
-    bit-for-bit (modulo eps) unchanged by it."""
-    torch.manual_seed(3)
-    ae = Autoencoder.from_config(
-        kind="composite", d_model=5, d_hidden=9, d_latent=4, alpha=0.0, tiles=1,
-    ).double()
-    score_before = ae.importance(ae.composition.weight).detach().clone()
-
-    balance_cp_gauge_(
-        ae.left.weight.data,
-        ae.right.weight.data,
-        ae.composition.weight.data,
-    )
-
-    assert torch.allclose(ae.importance(ae.composition.weight), score_before, atol=1e-6, rtol=1e-6)

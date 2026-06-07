@@ -18,22 +18,8 @@ from itertools import combinations_with_replacement
 import torch
 from torch import Tensor, nn
 
-from bae.base import Autoencoder
-from bae.primitive import tile_recon_sq
-
-
-@torch.no_grad()
-def balance_cp_gauge_(left: Tensor, right: Tensor, composition: Tensor) -> None:
-    """In-place per-atom rescale so ``‖L_j‖ = ‖R_j‖ = ‖C_:j‖`` (geometric mean of
-    the three). Pure gauge choice — preserves the represented function. Cuts the
-    optimizer's first-few-steps norm chase."""
-    l_norm = left.float().norm(dim=1).clamp_min(1e-8)
-    r_norm = right.float().norm(dim=1).clamp_min(1e-8)
-    c_norm = composition.float().norm(dim=0).clamp_min(1e-8)
-    target = (l_norm * r_norm * c_norm).pow(1 / 3)
-    left.mul_((target / l_norm)[:, None].to(left.dtype))
-    right.mul_((target / r_norm)[:, None].to(right.dtype))
-    composition.mul_((target / c_norm)[None, :].to(composition.dtype))
+from bae.model.base import Autoencoder
+from bae.model.reconstruct import tile_recon_sq
 
 
 class Composite(Autoencoder, kind="composite"):
@@ -41,13 +27,17 @@ class Composite(Autoencoder, kind="composite"):
 
     def __init__(self, config) -> None:
         super().__init__(config)
-        self.tile_pairs = list(combinations_with_replacement(range(config.tiles), 2))
+        # Memory-chunk granularity: pick so each tile's bilinear-pair einsum stays well below
+        # peak VRAM. tile_width ≈ 4·d_model is the sweet spot at d_hidden=16k, d_model=1k → 4 tiles.
+        self.tiles = max(1, config.d_hidden // (4 * config.d_model))
+        self.tile_pairs = list(combinations_with_replacement(range(self.tiles), 2))
         self.left = nn.Linear(config.d_model, config.d_hidden, bias=False)
         self.right = nn.Linear(config.d_model, config.d_hidden, bias=False)
         self.composition = nn.Linear(config.d_hidden, config.d_latent, bias=False)
-        # UNTF init for L, R: orthogonal rows scaled so atom dyads l_a r_aᵀ start
-        # at Frobenius norm 1 (not (d_m/R) ≈ 0.06). Composition stays orthogonal
-        # — its row norms carry meaningful atom strength.
+        # UNTF init for L, R: orthogonal columns scaled so each row is unit-norm. Atom
+        # dyads l_a r_aᵀ then start at Frobenius norm 1 — dictionary at natural scale
+        # from step 0. Composition stays orthogonal; its column-norm variance carries
+        # the random atom-strength prior the sparsifier reads via `importance()`.
         scale = (config.d_hidden / config.d_model) ** 0.5
         for w in (self.left.weight.data, self.right.weight.data):
             nn.init.orthogonal_(w)
@@ -78,11 +68,10 @@ class Composite(Autoencoder, kind="composite"):
         """``(recon_sq, cross, target)``. Projects ``latent`` through ``Cᵀ`` to get the
         bilinear-hidden ``g``, then the tile-pair sum. bf16 autocast on the matmul block;
         recon_sq returned in fp32 for the loss arithmetic upstream."""
-        tiles = self.config.tiles
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            g = (latent @ self.composition.weight).view(*latent.shape[:-1], tiles, -1)
-            left = self.left.weight.view(tiles, -1, self.config.d_model)
-            right = self.right.weight.view(tiles, -1, self.config.d_model)
+            g = (latent @ self.composition.weight).view(*latent.shape[:-1], self.tiles, -1)
+            left = self.left.weight.view(self.tiles, -1, self.config.d_model)
+            right = self.right.weight.view(self.tiles, -1, self.config.d_model)
             recon_sq = tile_recon_sq(g, left, right, self.tile_pairs)
         cross = latent.square().sum(-1)
         target = x.square().sum(-1).square()                                # ‖xxᵀ‖² = ‖x‖⁴

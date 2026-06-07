@@ -7,7 +7,7 @@ kinds (Primitive, Composite, Quadratic).
 import torch
 from torch import nn
 
-from bae.base import Autoencoder
+from bae.model.base import Autoencoder
 
 
 class Baseline(Autoencoder, kind="baseline"):

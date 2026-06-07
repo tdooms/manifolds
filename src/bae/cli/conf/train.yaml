@@ -18,7 +18,6 @@ autoencoder:
   d_hidden: 16384
   d_latent: 8192          # absolute latent dim (all kinds)
   alpha: 0.3              # weight on the activation density penalty
-  tiles: 4                # bilinear tile-pair count (must divide d_hidden / d_latent)
   tags: []
 
 data:
@@ -37,7 +36,6 @@ seed: 0                    # streaming dataset shuffle + cache shuffle buffer
 # value — official Aurora on all params. The research-grade CP-factor variants
 # were extracted to the standalone tensor-optimizers repo.
 optimizer: aurora
-cp_gauge_init: true             # one-shot minimum-norm CP gauge; preserves represented function
 
 sparsifier:
   support: 0.001           # fraction of D weights kept (target after warmup); 1.0 = keep everything

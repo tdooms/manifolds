@@ -25,10 +25,9 @@ import plotly.graph_objects as go
 import polars as pl
 import torch
 
-from bae import ACTIVATIONS, WEIGHTS, Autoencoder, Config
+from bae import ACTIVATIONS, WEIGHTS, Activations, Autoencoder, Config
 from bae.figures import HOOK
 from bae.figures.theme import COLORS
-from bae.utils import Activations
 
 EVAL_TOKENS = 8192                                                          # one full training batch (32 × 256)
 

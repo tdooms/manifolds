@@ -21,11 +21,10 @@ from loguru import logger
 from torch import Tensor
 from transformers import AutoTokenizer
 
-from bae import ACTIVATIONS, MANIFOLDS, WEIGHTS, Autoencoder
+from bae import ACTIVATIONS, MANIFOLDS, WEIGHTS, Activations, Autoencoder
 from bae.analysis import EPSILON, atlas
 from bae.analysis.curation import curate_describe
 from bae.analysis.metrics import cross_gram, encoder_support
-from bae.utils import Activations
 
 BATCH_SEQS = 32
 SEQ_LEN = 256

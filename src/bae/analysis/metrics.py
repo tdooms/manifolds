@@ -24,8 +24,8 @@ from torch import Tensor
 
 from bae import Autoencoder
 from bae.analysis import EPSILON, ZERO_THRESHOLD
-from bae.composite import Composite
-from bae.primitive import Primitive
+from bae.model.composite import Composite
+from bae.model.primitive import Primitive
 
 FIRE_THRESHOLD = 1e-3                                                       # |h| > this counts as firing
 DEAD_LATENT_FIRING_RATE = 1e-3                                              # firing rate below = dead

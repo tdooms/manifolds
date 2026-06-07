@@ -22,9 +22,7 @@ from torch import Tensor
 from torch.backends import opt_einsum
 from tqdm import tqdm
 
-from bae import WEIGHTS, Autoencoder
-from bae.composite import Composite, balance_cp_gauge_
-from bae.utils import Activations, Aurora, Sparsifier
+from bae import WEIGHTS, Activations, Aurora, Autoencoder, Composite, Sparsifier
 
 _HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")
 
@@ -98,12 +96,6 @@ def main(cfg: DictConfig) -> None:
         d_model=d_model,
         **OmegaConf.to_container(cfg.autoencoder, resolve=True),
     ).cuda().type(dtype)
-    if cfg.cp_gauge_init and isinstance(autoencoder, Composite) and autoencoder.composition is not None:
-        balance_cp_gauge_(
-            autoencoder.left.weight.data,
-            autoencoder.right.weight.data,
-            autoencoder.composition.weight.data,
-        )
 
     save_dir = WEIGHTS / save_base / autoencoder.name
     if (save_dir / "model.safetensors").exists():

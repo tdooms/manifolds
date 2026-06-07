@@ -13,10 +13,9 @@ import pathlib
 import plotly.graph_objects as go
 import polars as pl
 
-from bae import ACTIVATIONS
+from bae import ACTIVATIONS, Activations
 from bae.figures import ALPHAS, BASE, D_MODEL, HOOK, LAYER, MODEL_NAME, load_ae
 from bae.figures.theme import COLORS
-from bae.utils import Activations
 
 EVAL_TOKENS = 8192                                                          # one full training batch (32 × 256)
 

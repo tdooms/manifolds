@@ -27,11 +27,8 @@ import polars as pl
 import torch
 from loguru import logger
 
-from bae import ACTIVATIONS, ARTIFACTS, ROOT, Autoencoder
+from bae import ACTIVATIONS, ARTIFACTS, ROOT, Activations, Autoencoder, Composite, Primitive
 from bae.analysis import metrics
-from bae.composite import Composite
-from bae.primitive import Primitive
-from bae.utils import Activations
 
 EVAL_CACHE_VERSION = 4
 DEFAULT_DB = ARTIFACTS / "evals" / "comparison.parquet"
