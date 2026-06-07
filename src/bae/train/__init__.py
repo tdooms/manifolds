@@ -6,6 +6,7 @@
 The training loop is :meth:`bae.model.base.Autoencoder.fit`.
 """
 from bae.train.aurora import Aurora
+from bae.train.auroralr import AuroraLR
 from bae.train.sparsifier import Sparsifier
 
-__all__ = ["Aurora", "Sparsifier"]
+__all__ = ["Aurora", "AuroraLR", "Sparsifier"]

@@ -21,6 +21,7 @@ from omegaconf import DictConfig, OmegaConf
 from torch.backends import opt_einsum
 
 from bae import WEIGHTS, Activations, Autoencoder, Sparsifier
+from bae.train import AuroraLR
 
 _HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")
 
@@ -62,7 +63,6 @@ def main(cfg: DictConfig) -> None:
             "Delete the directory or change `autoencoder.tags=` to differentiate this run."
         )
 
-    from tensor_optimizers import AuroraLR  # ty: ignore[unresolved-import]
     # AuroraLR in the (L+R, L-R) eigen-chart of the bilinear pair; Muon on the big C
     # (5 NS steps vs Aurora's 24 — C is ~97% of the optimiser cost).
     optimizers = [
