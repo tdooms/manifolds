@@ -3,9 +3,9 @@ comparison across optimizers, lr settings, sparsity regimes, etc.
 
 Three families:
 
-* :func:`weight_summary(ae)` — depends only on the trained weights. Cheap, deterministic,
-  no batch of activations needed. Per-factor leverage / effective rank, component-usage
-  anisotropy, latent redundancy (bilinear-pair cosines), Khatri-Rao conditioning.
+* :func:`weight_summary(ae)` — depends only on the trained weights. Default: matrix
+  row-norm summaries, component-usage anisotropy, and latent-pair redundancy. SVD
+  diagnostics and Khatri-Rao conditioning are opt-in.
 * :func:`activation_summary(ae, acts)` — needs a batch of activations. Firing rate,
   dead-latent counts, density (squared + linear), per-token NMSE distribution.
   Two-pass over ``acts`` in :data:`ACTIVATION_CHUNK`-sized blocks (first pass for the
@@ -38,14 +38,16 @@ ACTIVATION_CHUNK = 8192                                                     # to
 
 
 def forms(ae: Composite, ids: Tensor, *, chunk: int = 128) -> tuple[Tensor, Tensor]:
-    """Per-latent spectrum + top-3 eigenvectors of ``B_k = Σⱼ C[k,j]·sym(lⱼrⱼᵀ)``, without
-    ever forming the ``d_model × d_model`` operator. ``B_k`` has rank ≤ 2·‖C[k]‖₀, so on its
-    active atoms it factors as ``B_k = W M Wᵀ`` (``W = [Lⱼ | Rⱼ]ᵀ``, ``M = ½[[0,diag c],[diag c,0]]``);
-    a reduced QR ``W = QS`` collapses the spectrum to a tiny ``eigh(S M Sᵀ)`` and lifts its
-    eigenvectors back as ``Q Y``. Atoms padded per chunk to the chunk's max support carry
-    ``c = 0`` and add only zero eigenvalues. Returns ``eigvals (m, d_model)`` (nonzero λ,
-    zero-padded) and ``top3 (m, d_model, 3)`` — the eigenvectors of largest |λ|."""
-    left, right, comp = ae.left.weight, ae.right.weight, ae.composition.weight
+    """Per-latent spectrum + top-3 eigenvectors of ``B_k = Σⱼ C[k,j]·sym(lⱼrⱼᵀ)``.
+
+    ``B_k`` has rank ≤ 2·‖C[k]‖₀. When that's below ``d_model`` (sparse ``C`` — the
+    composite case) we never form the ``d×d`` operator: on the active atoms ``B_k = W M Wᵀ``
+    with ``W = [Lⱼ | Rⱼ]ᵀ``, so a reduced QR ``W = QS`` reduces the spectrum to a tiny
+    symmetric ``eigh`` of ``S M Sᵀ`` (built from the QR factor directly — the ``2s×2s`` ``M``
+    is never materialised either) and lifts eigenvectors back as ``Q Y``. When ``C`` is dense
+    (quadratic) ``B_k`` is ~full rank, so the ``d×d`` operator is irreducible and we materialise
+    it. Returns ``eigvals (m, d_model)`` (nonzero λ, zero-padded) and ``top3 (m, d_model, 3)``."""
+    left, right, comp = ae.left.weight.float(), ae.right.weight.float(), ae.composition.weight
     d = ae.config.d_model
     eigvals = torch.zeros(len(ids), d, device=comp.device)
     top3 = torch.zeros(len(ids), d, 3, device=comp.device)
@@ -53,16 +55,17 @@ def forms(ae: Composite, ids: Tensor, *, chunk: int = 128) -> tuple[Tensor, Tens
         coef_full = comp[ids[start:start + chunk]]                          # (b, h)
         b = coef_full.shape[0]
         s = int((coef_full.abs() > ZERO_THRESHOLD).sum(-1).max())          # chunk's max support
-        atoms = coef_full.abs().topk(s, dim=-1).indices                    # (b, s) active atoms by |c|
-        coef = coef_full.gather(-1, atoms).float()                         # (b, s) signed coefficients
-        w = torch.cat([left[atoms], right[atoms]], dim=1).mT.float()       # (b, d, 2s) = [U | V]
-        rows = torch.arange(s, device=comp.device)
-        mid = torch.zeros(b, 2 * s, 2 * s, device=comp.device)             # ½[[0, diag c],[diag c, 0]]
-        mid[:, rows, s + rows] = 0.5 * coef
-        mid[:, s + rows, rows] = 0.5 * coef
-        q, tri = torch.linalg.qr(w, mode="reduced")                        # q (b,d,rk), tri (b,rk,2s)
-        lam, vec = torch.linalg.eigh(tri @ mid @ tri.mT)                   # (b,rk), (b,rk,rk)
-        evecs = q @ vec                                                     # (b,d,rk)
+        if 2 * s < d:                                                       # low rank ⇒ active span, no d×d
+            atoms = coef_full.abs().topk(s, dim=-1).indices                # (b, s) active atoms by |c|
+            coef = coef_full.gather(-1, atoms).float()                     # (b, s) signed coefficients
+            w = torch.cat([left[atoms], right[atoms]], dim=1).mT           # (b, d, 2s) = [U | V]
+            q, tri = torch.linalg.qr(w, mode="reduced")                    # q (b,d,rk), tri (b,rk,2s)
+            chart = (tri[..., :s] * coef[:, None, :]) @ tri[..., s:].mT     # (b,rk,rk): U diag(c) Vᵀ in QR chart
+            lam, vec = torch.linalg.eigh(0.5 * (chart + chart.mT))         # = eigh(S M Sᵀ), no 2s×2s M
+            evecs = q @ vec                                                 # (b,d,rk)
+        else:                                                              # ~full rank ⇒ d×d is irreducible
+            sym = torch.einsum("bh,ha,he->bae", coef_full.float(), left, right)
+            lam, evecs = torch.linalg.eigh(0.5 * (sym + sym.mT))           # (b,d), (b,d,d)
         eigvals[start:start + b, :lam.shape[-1]] = lam
         sel = lam.abs().topk(3, dim=-1).indices                            # (b, 3) largest |λ|
         top3[start:start + b] = evecs.take_along_dim(sel[:, None, :], dim=2)
@@ -290,14 +293,25 @@ def cross_ae_similarity(ae_a: Autoencoder, ae_b: Autoencoder, *, topk: int = 102
 
 
 @torch.no_grad()
-def weight_summary(ae: Autoencoder) -> dict[str, float]:
-    """Weight-side scalar summary — every metric collapsed to one number."""
+def weight_summary(ae: Autoencoder, *,
+                   expensive: bool = False) -> dict[str, float]:
+    """Weight-side scalar summary — every metric collapsed to one number.
+
+    ``expensive=True`` adds SVD / operator-norm summaries and Khatri-Rao
+    conditioning eigenspectra."""
     out: dict[str, float] = {}
     for name, weight in _matrix_weights(ae):
-        for k, v in row_leverage_stats(weight).items():
-            out[f"weight/{name}/leverage_{k}"] = v
-        out[f"weight/{name}/effective_rank"] = effective_rank(weight)
-        out[f"weight/{name}/stable_rank"] = stable_rank(weight)
+        w = weight.float()
+        row_norm = w.norm(dim=1)
+        out[f"weight/{name}/frobenius_norm"] = w.norm().item()
+        out[f"weight/{name}/row_norm/mean"] = row_norm.mean().item()
+        out[f"weight/{name}/row_norm/std"] = row_norm.std().item()
+        out[f"weight/{name}/row_norm/max_over_mean"] = (row_norm.max() / row_norm.mean().clamp_min(EPSILON)).item()
+        if expensive:
+            for k, v in row_leverage_stats(w).items():
+                out[f"weight/{name}/leverage_{k}"] = v
+            out[f"weight/{name}/effective_rank"] = effective_rank(w)
+            out[f"weight/{name}/stable_rank"] = stable_rank(w)
 
     if _is_bilinear(ae):
         # Component-usage anisotropy: ``‖L_j‖·‖R_j‖`` — gauge-invariant per-component "alive" proxy.
@@ -306,10 +320,8 @@ def weight_summary(ae: Autoencoder) -> dict[str, float]:
         out["weight/component_usage/std"] = u.std().item()
         out["weight/component_usage/max_over_mean"] = (u.max() / u.mean().clamp_min(EPSILON)).item()
 
-    # Latent redundancy: the (d_latent, d_latent) cosine matrix of bilinear forms. equal_pairs
-    # counts ≥-threshold duplicates (upper-triangular, no self); pair_cos_max is per-latent
-    # "uniqueness". Both views of the same Gram — compute it once. ``triu`` allocates its
-    # own storage so we can zero ``cos_abs`` in-place for the per-row max.
+    # Latent redundancy: the (d_latent, d_latent) cosine matrix of bilinear forms.
+    # This is the default pair analysis; SVD/conditioning diagnostics are the opt-in work.
     gram = _latent_gram(ae)
     norm = gram.diagonal().clamp_min(EPSILON).sqrt()
     cos_abs = (gram / (norm[:, None] * norm[None, :])).abs()
@@ -320,7 +332,7 @@ def weight_summary(ae: Autoencoder) -> dict[str, float]:
     out["weight/pair_cos_max/mean"] = cmax.mean().item()
     out["weight/pair_cos_max/median"] = cmax.median().item()
 
-    if _is_bilinear(ae) and ae.composition is not None:
+    if expensive and _is_bilinear(ae) and ae.composition is not None:
         for k, v in khatri_rao_conditioning(ae).items():
             out[f"weight/khatri_rao_kappa/{k}"] = v
     return out
