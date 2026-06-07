@@ -100,7 +100,7 @@ Currently archived:
 
 | Path | Run | MSE | Notes |
 | --- | --- | --- | --- |
-| `artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-a3e-1/` | 8192 steps × batch=64, alpha=0.3, support=0.001 | 0.352 | Production baseline. |
+| `artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x8/` | 8192 steps × batch=64, alpha=0.3, support=0.001 | 0.352 | Production baseline. |
 
 Long-form run with the density penalty:
 

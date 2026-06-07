@@ -56,19 +56,12 @@ class Config:
 
     @property
     def name(self) -> str:
-        """``{kind}-x{exp}[-b{bot}][-k{K}]-a{alpha}[-{tags}]``. ``b{bot}`` only when
-        there's a separate latent bottleneck (Composite/Quadratic); ``k{K}`` only for Baseline."""
-        exp = (self.d_hidden or self.d_latent) // self.d_model
-        parts = [self.kind, f"x{exp}"]
-        if self.d_hidden:
-            parts.append(f"b{self.d_latent // self.d_model}")
+        """``{kind}-x{exp}[-k{K}][-{tags}]`` where ``exp = d_latent // d_model``.
+        ``k{K}`` only for Baseline. ``d_hidden`` and ``alpha`` aren't in the name —
+        the canonical recipe pins them, and one-off variations live under ``tags``."""
+        parts = [self.kind, f"x{self.d_latent // self.d_model}"]
         if self.k:
             parts.append(f"k{self.k}")
-        if self.alpha == 0:
-            parts.append("a0")
-        else:
-            tag = f"a{self.alpha:.0e}".replace("e-0", "e-").replace("e+0", "e").replace("e+", "e")
-            parts.append(tag)
         parts.extend(self.tags)
         return "-".join(parts)
 

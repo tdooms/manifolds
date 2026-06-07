@@ -1,6 +1,6 @@
 """Bake the static atlas for one autoencoder — the dataset the external dashboard reads.
 
-    uv run atlas artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-a3e-1
+    uv run atlas artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x8
     uv run atlas <weights> sample                     # atlas only, no Claude
     uv run atlas <weights> describe                   # Claude labels (existing atlas)
 

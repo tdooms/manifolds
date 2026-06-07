@@ -2,7 +2,7 @@
 and testable independently of Hydra config wiring.
 
 ``cli/train.py`` builds the model / optimizers / sparsifier / wandb run and calls
-:func:`run`; this module owns only the hot loop (compile once, step, log).
+:func:`fit`; this module owns only the hot loop (compile once, step, log).
 """
 import torch
 from torch import Tensor
@@ -13,9 +13,9 @@ from bae.model import Autoencoder
 from bae.train.sparsifier import Sparsifier
 
 
-def run(autoencoder: Autoencoder, cache: Activations, optimizers: list[torch.optim.Optimizer],
+def fit(autoencoder: Autoencoder, cache: Activations, optimizers: list[torch.optim.Optimizer],
         sparsifier: Sparsifier, steps: int, wandb_run=None) -> int:
-    """Run ``steps`` optimisation steps; return the number actually taken.
+    """Fit ``autoencoder`` for ``steps`` optimisation steps; return the number actually taken.
 
     Compiles the zero-grad + forward + backward once; ``opt.step()`` stays outside the
     compiled region because Aurora's ``@torch.no_grad`` polar would graph-break in Dynamo.

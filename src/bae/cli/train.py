@@ -18,11 +18,10 @@ import hydra
 import torch
 import wandb
 from omegaconf import DictConfig, OmegaConf
-from torch import Tensor
 from torch.backends import opt_einsum
-from tqdm import tqdm
 
 from bae import WEIGHTS, Activations, Aurora, Autoencoder, Composite, Sparsifier
+from bae.train import run as train_loop
 
 _HF_REPO_FMT = os.environ.get("BAE_HF_REPO_FMT")
 
@@ -116,41 +115,7 @@ def main(cfg: DictConfig) -> None:
             config=OmegaConf.to_container(cfg, resolve=True),
         )
 
-    # Compile the train step once; model + optimizers captured in the closure.
-    # Decorators on model methods would re-guard against `self`-mutation each step
-    # and trigger silent recompiles; compiling the outer step is the modern shape.
-    # `opt.step()` stays outside — Aurora's @torch.no_grad polar would graph-break.
-    @torch.compile
-    def train_step(acts: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
-        for opt in optimizers:
-            opt.zero_grad(set_to_none=True)
-        loss, metrics = autoencoder.loss_fn(acts)
-        loss.backward()
-        return loss, metrics
-
-    progress = tqdm(zip(range(cfg.steps), cache, strict=False), total=cfg.steps)
-    steps_taken = 0
-    for step, (acts, *_) in progress:
-        sparsifier.step(optimizers)
-        loss, metrics = train_step(acts.cuda())
-        for opt in optimizers:
-            opt.step()
-        sparsifier.project(optimizers)
-
-        if run is not None:
-            run.log(
-                {
-                    "train/loss": loss.detach(),
-                    "train/support": sparsifier.support,
-                    **{f"train/{k}": v.detach() for k, v in metrics.items()},
-                },
-                step=step,
-            )
-        steps_taken += 1
-
-    if steps_taken == 0:
-        raise RuntimeError("training produced no batches")
-    sparsifier.freeze()
+    train_loop(autoencoder, cache, optimizers, sparsifier, cfg.steps, wandb_run=run)
 
     saved = autoencoder.save(save_dir)
     source = {"model_name": cfg.model_name, "layer": cfg.layer, "hook": cfg.hook}

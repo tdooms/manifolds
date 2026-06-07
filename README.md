@@ -15,7 +15,7 @@ A trained AE loads with:
 
 ```python
 from bae import Autoencoder
-ae = Autoencoder.from_path("artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x16-b8-a3e-1")
+ae = Autoencoder.from_path("artifacts/weights/qwen3.5-0.8b-l18-mlp/production/composite-x8")
 ```
 
 ## Pipeline
