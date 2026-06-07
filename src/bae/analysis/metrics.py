@@ -38,6 +38,7 @@ FORMS_WORKING_SET = 2**28                                                   # fl
 # ── bilinear forms ───────────────────────────────────────────────────────────
 
 
+@torch.no_grad()
 def forms(ae: Composite, ids: Tensor) -> tuple[Tensor, Tensor]:
     """Per-latent spectrum + top-3 eigenvectors of ``B_k = Σⱼ C[k,j]·sym(lⱼrⱼᵀ)``, peak memory
     bounded in both latent count and support so neither sparse composites nor dense quadratics OOM.
@@ -49,8 +50,11 @@ def forms(ae: Composite, ids: Tensor) -> tuple[Tensor, Tensor]:
     * ``2s < d`` (sparse) — the span is *tall*, QR ``W = QS`` is cheap, and the spectrum reduces
       to a tiny ``eigh(S M Sᵀ)`` built straight from the QR factor; the ``d×d`` operator and the
       ``2s×2s`` ``M`` are never formed.
-    * ``2s ≥ d`` (dense) — the span is *wide*, QR of it is the memory hog (the gather dominates),
-      so the lean object is the operator itself: form ``B_k`` ``(d, d)`` and ``eigh`` it directly.
+    * ``2s ≥ d`` (dense) — the span is all of ``ℝ^d``, so the QR is redundant (``Q = I``) and just
+      burns time; skip it and form the operator ``B_k`` ``(d, d)`` directly, then ``eigh``.
+
+    Runs under ``no_grad`` — without it the per-chunk QR/eigh graph is retained across the whole
+    latent loop (≈1.5 GB/chunk, the original OOM) instead of freeing each iteration.
 
     The latent-chunk ``b`` is sized to the support (:data:`FORMS_WORKING_SET`) to cap the working
     set. Returns ``eigvals (m, d_model)`` (nonzero λ, zero-padded) and ``top3 (m, d_model, 3)``."""
