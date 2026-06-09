@@ -131,7 +131,10 @@ class Autoencoder(nn.Module):
         """Fit for ``steps`` optimisation steps; return the number actually taken.
 
         Compiles zero-grad + forward + backward once; ``opt.step()`` stays outside the
-        compiled region because Aurora's ``@torch.no_grad`` polar would graph-break in Dynamo."""
+        compiled region because Aurora's ``@torch.no_grad`` polar would graph-break in Dynamo.
+        Batches are moved to the model's parameter device — call ``ae.to(device)`` before ``fit``."""
+        device = next(self.parameters()).device
+
         @torch.compile
         def step(acts: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
             for opt in optimizers:
@@ -143,7 +146,7 @@ class Autoencoder(nn.Module):
         taken = 0
         for i, (acts, *_) in tqdm(zip(range(steps), cache, strict=False), total=steps):
             sparsifier.step(optimizers)
-            loss, metrics = step(acts.cuda())
+            loss, metrics = step(acts.to(device))
             for opt in optimizers:
                 opt.step()
             sparsifier.project(optimizers)

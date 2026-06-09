@@ -44,8 +44,9 @@ def compute_atlas(ae: Autoencoder, cache: Activations, latent_ids: Tensor,
     # umap emits an ImportWarning at module load (tensorflow optional dep);
     # deferring past pytest's strict warning filter avoids a test-time hard fail.
     from umap import UMAP
-    samples, latents = atlas.sample(ae, cache, latent_ids.cuda(),
-                                       steps=STEPS, n_samples=SAMPLES_PER_LATENT)
+    device = next(ae.parameters()).device
+    samples, latents = atlas.sample(ae, cache, latent_ids.to(device),
+                                    steps=STEPS, n_samples=SAMPLES_PER_LATENT)
     F = cross_gram(ae, ae).abs()
     norms = F.diag().sqrt().clamp_min(EPSILON)
     similarity = (F / (norms[:, None] * norms[None, :])).sqrt()             # √|cos(B_k, B_{k'})|
@@ -72,9 +73,10 @@ def compute_atlas(ae: Autoencoder, cache: Activations, latent_ids: Tensor,
 
 
 def sample(weights: pathlib.Path, src: dict, cache_base: str, name: str,
-           out: pathlib.Path, limit: int | None) -> None:
+           out: pathlib.Path, limit: int | None, *,
+           device: str | torch.device = "cuda") -> None:
     """Render the manifold atlas: per-latent feathers + index + vocab + manifest."""
-    ae = Autoencoder.from_path(weights).cuda().float()
+    ae = Autoencoder.from_path(weights).to(device=device, dtype=torch.float32)
     ae.canonicalize_()
     cache = Activations(path=ACTIVATIONS / cache_base, batch_size=BATCH_SEQS, seq_len=SEQ_LEN,
                         model_name=src["model_name"], layer=src["layer"], hook=src["hook"])

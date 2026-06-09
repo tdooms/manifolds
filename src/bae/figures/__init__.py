@@ -35,12 +35,13 @@ ALPHAS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
 
 
 def load_ae(kind: str, alpha: float, tag: str, dims: dict,
-            *, dtype: torch.dtype = torch.bfloat16, base: str = BASE) -> Autoencoder:
-    """Paper-figure AE loader: Config → path → from_path → cuda → dtype → canonicalize.
+            *, dtype: torch.dtype = torch.bfloat16, device: str | torch.device = "cuda",
+            base: str = BASE) -> Autoencoder:
+    """Paper-figure AE loader: Config → path → from_path → device → dtype → canonicalize.
     Pass ``tag=""`` for un-tagged checkpoints (production composite)."""
     tags = (tag,) if tag else ()
     name = Config(kind=kind, d_model=D_MODEL, alpha=alpha, tags=tags, **dims).name
-    ae = Autoencoder.from_path(WEIGHTS / base / name).cuda().to(dtype)
+    ae = Autoencoder.from_path(WEIGHTS / base / name).to(device=device, dtype=dtype)
     ae.canonicalize_()
     return ae
 
