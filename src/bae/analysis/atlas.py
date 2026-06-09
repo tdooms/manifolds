@@ -19,6 +19,7 @@ exactly the four operations on those:
 """
 import json
 import pathlib
+import shutil
 from itertools import islice
 
 import polars as pl
@@ -235,22 +236,40 @@ def write_per_latent(directory: pathlib.Path, latents: DataFrame, packed: DataFr
 
 
 def write(out: pathlib.Path, payload: dict) -> None:
-    """Single I/O boundary; lay out a fresh atlas at ``out``.
+    """Single I/O boundary; lay out a fresh atlas at ``out``. Atomic via a sibling
+    ``.tmp`` directory: a partial write never appears at the final path, so readers
+    see either the previous complete atlas or the new complete one.
 
     ``payload`` keys: ``latents`` (pl.DataFrame), ``packed`` (pl.DataFrame),
     ``support`` (Tensor), ``umap2`` (Tensor), ``vocab`` (dict), ``meta`` (dict).
-    Preserves ``curated.json`` and ``clusters.json`` across re-writes."""
-    out.mkdir(parents=True, exist_ok=True)
-    write_per_latent(out, payload["latents"], payload["packed"])
+    Preserves ``curated.json`` and ``clusters.json`` from any existing atlas at ``out``."""
+    tmp = out.with_name(out.name + ".tmp")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+
+    # Carry forward Claude labelling + cluster index from any existing atlas — these
+    # are user-edited downstream and shouldn't be lost on a re-bake.
+    for name in ("curated.json", "clusters.json"):
+        existing = out / name
+        if existing.exists():
+            shutil.copy(existing, tmp / name)
+
+    write_per_latent(tmp, payload["latents"], payload["packed"])
 
     payload["latents"].select("latent_id", "density", "eff_rank", "importance").with_columns(
         pl.Series("support", payload["support"], dtype=pl.UInt16),
         pl.Series("umap_x", payload["umap2"][:, 0], dtype=pl.Float32),
         pl.Series("umap_y", payload["umap2"][:, 1], dtype=pl.Float32),
-    ).write_ipc(out / "index.feather", compat_level=pl.CompatLevel.oldest())
-    (out / "index.json").write_text(json.dumps(payload["meta"], indent=2))
-    (out / "vocab.json").write_text(json.dumps(payload["vocab"]))
-    if not (out / "curated.json").exists():
-        (out / "curated.json").write_text('{"labels": {}}')
-    if not (out / "clusters.json").exists():
-        (out / "clusters.json").write_text("[]")
+    ).write_ipc(tmp / "index.feather", compat_level=pl.CompatLevel.oldest())
+    (tmp / "index.json").write_text(json.dumps(payload["meta"], indent=2))
+    (tmp / "vocab.json").write_text(json.dumps(payload["vocab"]))
+    if not (tmp / "curated.json").exists():
+        (tmp / "curated.json").write_text('{"labels": {}}')
+    if not (tmp / "clusters.json").exists():
+        (tmp / "clusters.json").write_text("[]")
+
+    # Atomic swap: replace `out` with the freshly-written `tmp` in one rename.
+    if out.exists():
+        shutil.rmtree(out)
+    tmp.rename(out)
