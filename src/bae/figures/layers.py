@@ -26,6 +26,7 @@ import polars as pl
 import torch
 
 from bae import ACTIVATIONS, WEIGHTS, Activations, Autoencoder, Config
+from bae.analysis.metrics import baseline_to_product_space_nmse
 from bae.figures import HOOK
 from bae.figures.theme import COLORS
 
@@ -70,9 +71,8 @@ def _plot(cache_dir: pathlib.Path) -> go.Figure:
     for kind in ("quadratic", "composite", "atomic"):
         fig.add_bar(name=f"<b>{kind}</b>", x=df["layer"], y=df[kind],
                     marker_color=COLORS[kind], offsetgroup=kind)
-    s, n = df["baseline"], df["baseline_n"]
-    # Paper §D: product-space NMSE S = ½(1-n)² + s(1+n) - ½s², from vector NMSE s and recon norm n.
-    correction = 0.5 * (1 - n) ** 2 + s * (1 + n) - 0.5 * s ** 2 - s
+    s, n = df["baseline"].to_torch(), df["baseline_n"].to_torch()
+    correction = baseline_to_product_space_nmse(s, n) - s
     fig.add_bar(name="<b>baseline</b> (raw)", x=df["layer"], y=s,
                 marker_color=COLORS["baseline"], offsetgroup="baseline")
     fig.add_bar(name="<b>baseline</b> (corrected)", x=df["layer"], y=correction, base=s,

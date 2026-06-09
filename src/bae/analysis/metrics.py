@@ -98,6 +98,18 @@ def encoder_support(ae, ids: Tensor) -> Tensor:
     return (ae.composition.weight.abs() > ZERO_THRESHOLD).sum(-1)[ids.to(ae.composition.weight.device)]
 
 
+def baseline_to_product_space_nmse(s: Tensor, n: Tensor) -> Tensor:
+    """Lift Baseline's vector NMSE ``s = ‖x̂ - x‖² / ‖x‖²`` to the bilinear AEs'
+    product-space NMSE ``S = ‖x̂x̂ᵀ - xxᵀ‖²_F / ‖x‖⁴`` (paper §D, closed form):
+
+        S = ½(1 - n)² + s(1 + n) - ½s²
+
+    where ``n = ‖x̂‖² / ‖x‖²`` is the baseline's recon norm per token. Same input
+    shape as ``s`` (typically per-token or per-checkpoint scalar). Used to put the
+    linear baseline and the bilinear AEs on a single axis."""
+    return 0.5 * (1 - n) ** 2 + s * (1 + n) - 0.5 * s ** 2
+
+
 # ── cross-AE similarity ──────────────────────────────────────────────────────
 
 
