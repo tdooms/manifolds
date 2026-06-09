@@ -7,12 +7,15 @@ Aurora's update should have a tighter row-leverage distribution than plain
 :func:`polar` when the input is anisotropic, with the mean closer to the
 target ``n/m``.
 """
+import pytest
 import torch
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from torch.optim import Muon
 
 from bae.train.aurora import Aurora, aurora, polar
+
+pytestmark = pytest.mark.grad
 
 
 @given(data=st.data(), seed=st.integers(min_value=0, max_value=2**31 - 1))

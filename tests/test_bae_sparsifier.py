@@ -8,6 +8,8 @@ from torch import nn
 
 from bae.train.sparsifier import Sparsifier
 
+pytestmark = pytest.mark.grad
+
 
 def test_smooth_log_schedule_endpoints_and_midpoint():
     gamma = math.sqrt(2.0)

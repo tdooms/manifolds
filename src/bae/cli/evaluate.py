@@ -423,6 +423,7 @@ def _group_by_activation(weights: list[pathlib.Path], *,
 
 
 def main() -> None:
+    torch.set_grad_enabled(False)
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("weights", nargs="+", type=pathlib.Path,
                     help="checkpoint folders or roots to scan for checkpoints")

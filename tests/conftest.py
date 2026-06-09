@@ -4,6 +4,19 @@ import torch
 from bae import Autoencoder
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "grad: enable autograd for this test (optimizer step)")
+
+
+@pytest.fixture(autouse=True)
+def _grad(request):
+    """Default every test to no-grad — analysis/eval code must never need autograd, and a
+    retained graph is a silent OOM footgun. Optimizer tests opt back in with ``@pytest.mark.grad``
+    (module-level ``pytestmark``)."""
+    with torch.set_grad_enabled(request.node.get_closest_marker("grad") is not None):
+        yield
+
+
 @pytest.fixture
 def device():
     return "cuda" if torch.cuda.is_available() else "cpu"
