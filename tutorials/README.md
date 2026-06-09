@@ -1,5 +1,9 @@
 # Tutorials
 
+> 🚧 **Work in progress — incomplete, not ready for use.** These notebooks are unfinished
+> drafts (and `dinov3.ipynb` is not yet documented below); they may be broken or out of date.
+> Tracked here for development, but not part of the published tutorials yet.
+
 Two notebooks that build the bilinear-autoencoder idea from scratch, once on a familiar dataset and once on real biology.
 
 - [`images.ipynb`](images.ipynb): MNIST. PCA as the baseline, then a composite bilinear AE, with per-latent receptive fields, manifold geometry, and sparsity.
