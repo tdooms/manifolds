@@ -358,7 +358,7 @@ def _upsert_db(records: list[dict[str, Any]], db_path: pathlib.Path) -> pl.DataF
     if db_path.exists():
         old = pl.read_parquet(db_path)
         if "eval/id" in old.columns:
-            old = old.filter(~pl.col("eval/id").is_in(new["eval/id"].to_list()))
+            old = old.join(new.select("eval/id"), on="eval/id", how="anti")
         full = pl.concat([old, new], how="diagonal_relaxed")
     else:
         full = new
